@@ -148,19 +148,21 @@ test("audio prompt assets are validated, associated, removable, and excluded fro
   };
   addAudioAsset(state, asset);
   assert.throws(() => addAudioAsset(state, { ...asset, id: "audio-invalid", size: 10 * 1024 * 1024 + 1 }), /Fichier audio invalide/);
-  assignAudioPrompt(state, "greeting", asset.id);
-  assignAudioPrompt(state, "3", asset.id);
-  assert.throws(() => assignAudioPrompt(state, "medical", asset.id), /Emplacement/);
-  assert.throws(() => assignAudioPrompt(state, "1", "missing"), /n’existe pas/);
+  assignAudioPrompt(state, "fr", "greeting", asset.id);
+  assignAudioPrompt(state, "fr", "3", asset.id);
+  assert.throws(() => assignAudioPrompt(state, "fr", "medical", asset.id), /Emplacement/);
+  assert.throws(() => assignAudioPrompt(state, "fr", "1", "missing"), /n’existe pas/);
+  assert.throws(() => assignAudioPrompt(state, "bm", "1", asset.id), /Langue non activée/);
   const exported = buildConfigurationExport(state, "2026-11-12T00:00:00.000Z");
-  assert.equal(exported.audioPrompts.find((item) => item.key === "greeting").asset.fileName, "accueil-fr.wav");
-  assert.equal(exported.audioPrompts.find((item) => item.key === "3").asset.mimeType, "audio/wav");
+  assert.equal(exported.format, "svi-mali-configuration-v2");
+  assert.equal(exported.audioPrompts.find((item) => item.slot === "greeting").asset.fileName, "accueil-fr.wav");
+  assert.equal(exported.audioPrompts.find((item) => item.slot === "3").asset.mimeType, "audio/wav");
   assert.equal(exported.limits.audioFilesIncluded, false);
   assert.equal(exported.limits.provisioningPerformed, false);
   assert.equal(JSON.stringify(exported).includes("blob"), false);
   assert.equal(removeAudioAsset(state, asset.id), true);
-  assert.equal(state.config.audioPrompts.greeting, null);
-  assert.equal(state.config.audioPrompts["3"], null);
+  assert.equal(state.config.audioPrompts.fr.greeting, undefined);
+  assert.equal(state.config.audioPrompts.fr["3"], undefined);
   assert.equal(removeAudioAsset(state, asset.id), false);
 });
 
@@ -193,7 +195,7 @@ test("normalization drops invalid endpoints and prompt links to missing local me
   assert.equal(state.endpoints.length, 1);
   assert.equal(state.config.pbxHost, "");
   assert.equal(state.config.sipPort, 5060);
-  assert.equal(state.config.audioPrompts.greeting, null);
+  assert.deepEqual(state.config.audioPrompts.fr, {});
 });
 
 const bytes = (...values) => Uint8Array.from(values.flatMap((value) =>

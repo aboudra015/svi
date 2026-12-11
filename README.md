@@ -14,7 +14,14 @@ Les réglages, rappels, extensions et événements de simulation sont stockés l
 
 ## Fonctionnement du menu
 
-Chaque touche 1 à 3 a un libellé, une destination de démonstration et une **action** configurable (diffuser une information, transférer en simulation, proposer un rappel). La touche 0 propose toujours un agent. Hors des horaires d’ouverture (lundi au vendredi, heure de l’appareil), le simulateur joue l’annonce de fermeture et propose un rappel si une touche est configurée pour cela; un lien permet de tester le menu malgré tout.
+- **Modèles de parcours** : mairie, centre d’état civil, centre des impôts, caisse de sécurité sociale, hôpital. Un clic charge l’organisation, l’accueil, les horaires et le menu; les textes sont des exemples à faire valider par l’administration.
+- **Menu à deux niveaux** : chaque touche 1 à 3 a un libellé, une destination de démonstration et une action (information avec message facultatif, transfert simulé, rappel, ou sous-menu de 1 à 3 choix). La touche 0 propose toujours un agent; `*` répète l’annonce et `#` revient au menu précédent.
+- **Langues** : français, plus en option bambara, peul, soninké, songhaï et tamasheq. Avec plusieurs langues, l’appelant choisit d’abord sa langue, et chaque annonce peut avoir un fichier audio par langue. Les enregistrements doivent être réalisés et validés par des locuteurs natifs.
+- **Simulateur vocal** : sans fichier audio, le simulateur lit les textes en français avec la synthèse vocale du navigateur (bouton Voix / Muet). Il affiche la durée de l’appel, relance après un délai sans saisie réglable (5 à 30 s) et propose un agent après deux erreurs ou deux silences.
+- **Horaires et jours fériés** : hors des horaires (lundi au vendredi, heure de l’appareil) ou un jour férié, le simulateur joue l’annonce de fermeture et propose un rappel si une touche est configurée pour cela. La liste comprend les jours fériés à date fixe du Mali et le lundi de Pâques (calculé); les fêtes musulmanes, dont la date dépend de l’annonce officielle, sont à ajouter chaque année.
+- **Rapports** : période de 7, 14 ou 30 jours, carte des heures de pointe (jour × heure), répartition des choix, export CSV sans aucun numéro d’appelant.
+- **Import / export** : la configuration complète s’exporte en JSON (format v2) et se réimporte; les annonces sont réassociées aux fichiers audio locaux de même nom et taille. Les exports v1 restent importables.
+- **Brouillon Asterisk** : la page Extensions & postes génère `extensions.conf` (accueil, choix de langue, menus, horaires, jours fériés, rappel, agent) et `pjsip.conf` (transport et extensions), **sans aucun mot de passe**. C’est un point de départ pour un intégrateur, ni chargé ni testé sur un PBX.
 
 ## Sécurité de la démonstration
 
