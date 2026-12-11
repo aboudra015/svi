@@ -1,0 +1,32 @@
+import { createApp } from "./app.js";
+import { createPool, migrate, purgeExpired } from "./db.js";
+import { loadDataKey } from "./security.js";
+
+/**
+ * Variables d'environnement :
+ * - DATABASE_URL     : connexion PostgreSQL (obligatoire) ;
+ * - SVI_DATA_KEY     : clé de chiffrement AES-256, 32 octets en base64 (obligatoire) ;
+ * - SVI_SETUP_TOKEN  : jeton à usage unique pour créer le premier super-administrateur (facultatif) ;
+ * - PORT             : port d'écoute (Render le fournit) ;
+ * - SVI_INSECURE_COOKIES=1 : uniquement en développement local sans HTTPS.
+ */
+const required = ["DATABASE_URL", "SVI_DATA_KEY"].filter((name) => !process.env[name]);
+if (required.length) {
+  console.error(`Variables d'environnement manquantes : ${required.join(", ")}`);
+  process.exit(1);
+}
+
+const pool = createPool(process.env.DATABASE_URL);
+await migrate(pool);
+await purgeExpired(pool);
+setInterval(() => purgeExpired(pool).catch((error) => console.error("Purge impossible", error)), 60 * 60 * 1000).unref();
+
+const app = createApp({
+  pool,
+  dataKey: loadDataKey(process.env.SVI_DATA_KEY),
+  setupToken: process.env.SVI_SETUP_TOKEN ?? "",
+  secureCookies: process.env.SVI_INSECURE_COOKIES !== "1",
+});
+
+const port = Number(process.env.PORT) || 3000;
+app.listen(port, () => console.log(`SVI Mali à l'écoute sur le port ${port}`));
