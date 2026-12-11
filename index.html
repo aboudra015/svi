@@ -11,9 +11,9 @@
     <meta name="theme-color" content="#102b24" />
     <meta
       name="description"
-      content="Console du serveur vocal interactif pour les administrations maliennes."
+      content="Jaabi, l’accueil vocal des administrations maliennes : menu à touches, rappels et rapports."
     />
-    <title>SVI Mali</title>
+    <title>Jaabi</title>
     <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
     <link rel="preload" href="./fonts/atkinson-hyperlegible-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="./fonts/bricolage-grotesque-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
@@ -21,13 +21,13 @@
     <script type="module" src="./src/app.js"></script>
   </head>
   <body>
-    <div id="boot-screen" class="boot-screen" aria-live="polite"><span class="brand-mark boot-mark">s</span><span>Chargement…</span></div>
+    <div id="boot-screen" class="boot-screen" aria-live="polite"><svg class="brand-logo boot-mark" viewBox="0 0 120 120" aria-hidden="true" focusable="false"><path class="logo-bubble" d="M36 8h48c15.5 0 28 12.5 28 28v36c0 15.5-12.5 28-28 28H52l-26 16 6-17C17.5 97 8 86 8 72V36C8 20.5 20.5 8 36 8z"/><path class="logo-j" d="M66 46v32c0 11-6 16-16 16"/><circle class="logo-dot" cx="66" cy="27" r="9"/></svg><span>Chargement…</span></div>
     <div id="auth-root" class="auth-root" hidden></div>
     <div class="app-shell" hidden>
       <aside class="sidebar" aria-label="Navigation principale">
-        <a class="brand" href="#accueil" aria-label="SVI Mali, accueil">
-          <span class="brand-mark" aria-hidden="true">s</span>
-          <span class="brand-copy"><strong>svi</strong><small>administrations maliennes</small></span>
+        <a class="brand" href="#accueil" aria-label="Jaabi, accueil">
+          <svg class="brand-logo" viewBox="0 0 120 120" aria-hidden="true" focusable="false"><path class="logo-bubble" d="M36 8h48c15.5 0 28 12.5 28 28v36c0 15.5-12.5 28-28 28H52l-26 16 6-17C17.5 97 8 86 8 72V36C8 20.5 20.5 8 36 8z"/><path class="logo-j" d="M66 46v32c0 11-6 16-16 16"/><circle class="logo-dot" cx="66" cy="27" r="9"/></svg>
+          <span class="brand-copy"><strong>jaabi</strong><small>l’administration vous répond</small></span>
         </a>
         <div class="workspace-label" id="workspace-label">Espace de travail</div>
         <nav class="nav-list" id="nav-list"></nav>
@@ -51,7 +51,7 @@
         </header>
         <section id="page-content" class="page-content" aria-live="polite"></section>
         <footer class="footer-note">
-          <span>SVI Mali <span id="current-year"></span></span>
+          <span>Jaabi <span id="current-year"></span></span>
           <span>Les appels sont simulés : aucune ligne téléphonique n’est raccordée.</span>
         </footer>
       </main>

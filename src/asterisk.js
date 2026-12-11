@@ -27,7 +27,7 @@ export function buildAsteriskDraft(state, generatedAt = new Date()) {
 
 function header(file, generatedAt) {
   return [
-    `; ${file} — BROUILLON généré par SVI Mali le ${generatedAt.toISOString().slice(0, 16).replace("T", " ")} (UTC)`,
+    `; ${file} — BROUILLON généré par Jaabi le ${generatedAt.toISOString().slice(0, 16).replace("T", " ")} (UTC)`,
     "; À relire, adapter et tester par un intégrateur avant tout usage. Aucun mot de passe n'est inclus.",
     "; Rien n'a été déployé : ce fichier n'a été ni chargé ni testé sur un PBX.",
     "",

@@ -156,7 +156,7 @@ export function verifyTotp(secret, code, time = Date.now()) {
   return [-1, 0, 1].some((drift) => safeEqual(totpCode(secret, time + drift * 30_000), value));
 }
 
-export function totpUri(secret, email, issuer = "SVI Mali") {
+export function totpUri(secret, email, issuer = "Jaabi") {
   const label = encodeURIComponent(`${issuer}:${email}`);
   return `otpauth://totp/${label}?secret=${secret}&issuer=${encodeURIComponent(issuer)}&algorithm=SHA1&digits=6&period=30`;
 }

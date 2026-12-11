@@ -35,4 +35,4 @@ const app = createApp({
 });
 
 const port = Number(process.env.PORT) || 3000;
-app.listen(port, () => console.log(`SVI Mali à l'écoute sur le port ${port}`));
+app.listen(port, () => console.log(`Jaabi à l'écoute sur le port ${port}`));

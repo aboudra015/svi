@@ -1,6 +1,6 @@
 import { api } from "./api.js";
-import { KEYPAD, playDtmf } from "./phone.js";
-import { escapeAttr, escapeHtml } from "./ui.js";
+import { KEYPAD } from "./phone.js";
+import { LOGO_MARK, escapeAttr, escapeHtml } from "./ui.js";
 
 /**
  * Écrans d'accès : initialisation (premier super-administrateur), connexion avec double
@@ -13,7 +13,7 @@ function shell(title, intro, form) {
   return `
     <div class="auth-layout">
       <section class="auth-hero" aria-hidden="true">
-        <div class="auth-brand"><span class="brand-mark">s</span><span><strong>svi</strong><small>administrations maliennes</small></span></div>
+        <div class="auth-brand">${LOGO_MARK}<span><strong>jaabi</strong><small>l’administration vous répond</small></span></div>
         <div class="auth-keypad">${KEYPAD.map(([key, letters]) => `<span class="auth-key"><b>${key}</b><small>${letters}</small></span>`).join("")}</div>
         <p class="auth-hero-text">Un menu vocal clair, un agent toujours joignable par le 0.</p>
       </section>
@@ -68,7 +68,6 @@ function keypadEcho(root) {
     void key.offsetWidth;
     key.classList.add("lit");
   });
-  void playDtmf;
 }
 
 export function renderSetup(root, onDone) {

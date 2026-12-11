@@ -1,5 +1,8 @@
 /** Petites fonctions d'affichage partagées par les écrans. */
 
+/** Symbole Jaabi : une bulle de parole qui contient le j ; le point couleur soleil rappelle la touche 0. */
+export const LOGO_MARK = '<svg class="brand-logo" viewBox="0 0 120 120" aria-hidden="true" focusable="false"><path class="logo-bubble" d="M36 8h48c15.5 0 28 12.5 28 28v36c0 15.5-12.5 28-28 28H52l-26 16 6-17C17.5 97 8 86 8 72V36C8 20.5 20.5 8 36 8z"/><path class="logo-j" d="M66 46v32c0 11-6 16-16 16"/><circle class="logo-dot" cx="66" cy="27" r="9"/></svg>';
+
 let toastTimer;
 
 export function escapeHtml(value) {

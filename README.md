@@ -1,6 +1,10 @@
-# SVI Mali — administrations maliennes
+# Jaabi — l’accueil vocal des administrations maliennes
 
-Console SaaS du serveur vocal interactif (SVI) pour les administrations maliennes : chaque structure (mairie, INPS, centre d’état civil…) configure son menu vocal, ses annonces et ses langues, le teste dans un simulateur de téléphone, suit les demandes de rappel et consulte ses rapports. Les appels sont simulés : aucune ligne téléphonique n’est raccordée.
+**Jaabi** (« réponse » en bambara) est une console SaaS de serveur vocal interactif (SVI) pour les administrations maliennes : chaque structure (mairie, INPS, centre d’état civil…) configure son menu vocal, ses annonces et ses langues, le teste dans un simulateur de téléphone, suit les demandes de rappel et consulte ses rapports. Les appels sont simulés : aucune ligne téléphonique n’est raccordée.
+
+## Identité
+
+Le symbole est une bulle de parole qui contient le j de Jaabi ; son point, couleur soleil, rappelle la touche 0 qui mène toujours à un agent. Couleurs : forêt `#102B24`, vert `#164B38`, menthe `#B9F4D0`, soleil `#F2B63C`. Titres en Bricolage Grotesque, texte en Atkinson Hyperlegible.
 
 ## Comptes, structures et rôles
 

@@ -53,6 +53,7 @@ import { createAdminPages } from "./admin-pages.js";
 import { ROLE_LABELS, can } from "./permissions.js";
 import { KEYPAD, playDtmf } from "./phone.js";
 import {
+  LOGO_MARK,
   animateCounters,
   downloadBlob,
   emptyState,
@@ -161,7 +162,7 @@ async function boot() {
     session = await api.get("/api/auth/me", { silent401: true });
   } catch (error) {
     if (error.status === 401) return showAccessScreen();
-    bootScreen.innerHTML = `<span class="brand-mark boot-mark">s</span><span>${escapeHtml(error.message)}</span><button class="button button-secondary" data-action="retry-boot">Réessayer</button>`;
+    bootScreen.innerHTML = `${LOGO_MARK.replace("brand-logo", "brand-logo boot-mark")}<span>${escapeHtml(error.message)}</span><button class="button button-secondary" data-action="retry-boot">Réessayer</button>`;
     return;
   }
   await enterApp();
@@ -345,7 +346,7 @@ function navigate(page) {
     else button.removeAttribute("aria-current");
   });
   breadcrumb.textContent = PAGES[target].title;
-  document.title = `${PAGES[target].title} — SVI Mali`;
+  document.title = `${PAGES[target].title} — Jaabi`;
   render();
 }
 
@@ -640,7 +641,7 @@ function renderSettings() {
       <section class="panel settings-panel holidays-panel"><div class="panel-heading"><div><h2>Jours fériés <span class="count-chip">${state.config.holidays.length}</span></h2><p>Le service est annoncé fermé ces jours-là. Les fêtes musulmanes de 2027 sont des dates prévisionnelles : confirmez-les selon l’annonce officielle et ajoutez celles des années suivantes. « Rétablir la liste du Mali » charge la liste à jour.</p></div><button class="text-button" data-action="reset-holidays">Rétablir la liste du Mali</button></div>
         ${state.config.holidays.length ? `<ul class="holiday-list">${state.config.holidays.map((holiday) => `<li><span><strong>${escapeHtml(holiday.label)}</strong><small>${escapeHtml(describeHolidayDate(holiday, year))}</small></span><button class="delete-action" data-action="delete-holiday" data-id="${escapeAttr(holiday.id)}" aria-label="Retirer ${escapeAttr(holiday.label)}">×</button></li>`).join("")}</ul>` : emptyState("Aucun jour férié", "Ajoutez les jours de fermeture de l’administration.")}
         <form id="holiday-form" class="holiday-form"><label>Nom<input name="label" maxlength="60" required placeholder="Tabaski"></label><label>Date<input type="date" name="date" required></label><label>Répétition<select name="kind"><option value="date">Cette date uniquement</option><option value="fixed">Chaque année</option></select></label><button class="button button-secondary" type="submit">Ajouter</button></form></section>
-      <section class="panel settings-panel"><div class="panel-heading"><div><h2>Importer une configuration</h2><p>Fichier exporté depuis SVI Mali (svi-mali-parametres.json)</p></div><span class="settings-icon">↥</span></div><label class="upload-dropzone import-dropzone"><span class="upload-icon">↑</span><strong>Choisir un fichier JSON</strong><small>Remplace le parcours, les horaires, les langues, les jours fériés, le profil SIP et les extensions. Les rappels, statistiques et fichiers audio sont conservés.</small><input type="file" id="import-file" accept="application/json,.json"></label><button class="button button-secondary" data-action="export-config">↓ Exporter la configuration actuelle</button></section>
+      <section class="panel settings-panel"><div class="panel-heading"><div><h2>Importer une configuration</h2><p>Fichier exporté depuis Jaabi (svi-mali-parametres.json)</p></div><span class="settings-icon">↥</span></div><label class="upload-dropzone import-dropzone"><span class="upload-icon">↑</span><strong>Choisir un fichier JSON</strong><small>Remplace le parcours, les horaires, les langues, les jours fériés, le profil SIP et les extensions. Les rappels, statistiques et fichiers audio sont conservés.</small><input type="file" id="import-file" accept="application/json,.json"></label><button class="button button-secondary" data-action="export-config">↓ Exporter la configuration actuelle</button></section>
       <section class="panel settings-panel"><div class="panel-heading"><div><h2>Enregistrement des appels</h2><p>Le MVP ne propose pas de capture audio des appelants.</p></div><span class="record-off">DÉSACTIVÉ</span></div><div class="setting-row"><span class="setting-symbol lock-symbol">⌑</span><div><strong>Enregistrement des conversations</strong><small>Désactivé et non disponible dans ce prototype. Les annonces audio importées sont des fichiers statiques, distincts des appels.</small></div><span class="toggle-off" aria-label="Enregistrement des appels désactivé"><span></span></span></div></section>
       <section class="panel settings-panel"><div class="panel-heading"><div><h2>Conservation des données</h2><p>Appliquée automatiquement par le serveur</p></div><span class="settings-icon">⌂</span></div><div class="retention-list"><div><span>Événements et rapports agrégés</span><strong>30 jours</strong></div><div><span>Rappels en attente</span><strong>30 jours</strong></div><div><span>Rappels clôturés</span><strong>7 jours</strong></div><div><span>Enregistrement audio</span><strong>Aucun</strong></div></div><button class="button button-danger-outline" data-action="clear-data">Effacer les statistiques et les rappels</button></section>
       <section class="panel settings-panel"><div class="panel-heading"><div><h2>Connexion téléphonique</h2><p>Pré-requis à une exploitation réelle</p></div><span class="status-label status-off"><span class="status-dot"></span>Non connecté</span></div><ul class="integration-list"><li><span>Numéro ou renvoi opérateur</span><b>Non provisionné</b></li><li><span>Trunk SIP / PBX</span><b>Non configuré</b></li><li><span>Postes des agents</span><b>Non raccordés</b></li><li><span>Comptes et rôles</span><b>Actifs</b></li></ul><p class="integration-footnote">Ne saisissez aucun mot de passe SIP dans le SVI. La mise en service téléphonique nécessite un audit, un opérateur agréé et une infrastructure sécurisée.</p></section></div>
@@ -1364,7 +1365,7 @@ async function clearAllData() {
 }
 
 function showAbout() {
-  showOverlay(`<div class="modal-backdrop" data-action="dismiss-about"><section class="confirm-modal about-modal" role="dialog" aria-modal="true" aria-labelledby="about-title"><button class="modal-close" data-action="dismiss-about" aria-label="Fermer">×</button><span class="brand-mark about-mark" aria-hidden="true">s</span><h2 id="about-title">SVI Mali</h2><p>Console d’accueil vocal interactif pour les administrations maliennes : menu à touches, sous-menus, langues, annonces audio, demandes de rappel et rapports, par structure.</p><ul><li>Aucune ligne téléphonique n’est raccordée : les appels sont simulés.</li><li>Pas de diagnostic médical, de paiement ni de collecte sensible dans le menu.</li><li>Numéros de rappel chiffrés sur le serveur, conservés 30 jours au plus.</li><li>Chaque action sensible est inscrite au journal d’activité.</li></ul><button class="button button-primary" data-action="dismiss-about">Compris</button></section></div>`, ".about-modal .button-primary");
+  showOverlay(`<div class="modal-backdrop" data-action="dismiss-about"><section class="confirm-modal about-modal" role="dialog" aria-modal="true" aria-labelledby="about-title"><button class="modal-close" data-action="dismiss-about" aria-label="Fermer">×</button>${LOGO_MARK.replace("brand-logo", "brand-logo about-mark")}<h2 id="about-title">Jaabi</h2><p>L’accueil vocal interactif pour les administrations maliennes : menu à touches, sous-menus, langues, annonces audio, demandes de rappel et rapports, par structure.</p><ul><li>Aucune ligne téléphonique n’est raccordée : les appels sont simulés.</li><li>Pas de diagnostic médical, de paiement ni de collecte sensible dans le menu.</li><li>Numéros de rappel chiffrés sur le serveur, conservés 30 jours au plus.</li><li>Chaque action sensible est inscrite au journal d’activité.</li></ul><button class="button button-primary" data-action="dismiss-about">Compris</button></section></div>`, ".about-modal .button-primary");
 }
 
 async function uploadAudioFile(formElement) {
@@ -1440,7 +1441,7 @@ async function readImportFile(input) {
   try {
     const data = JSON.parse(await file.text());
     if (!["svi-mali-configuration-v1", "svi-mali-configuration-v2"].includes(data?.format)) {
-      throw new TypeError("Ce fichier n’est pas un export de configuration SVI Mali.");
+      throw new TypeError("Ce fichier n’est pas un export de configuration Jaabi.");
     }
     pendingImport = data;
     const optionsCount = Array.isArray(data.menu) ? data.menu.length : 0;

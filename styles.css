@@ -545,6 +545,18 @@ h1, h2, h3, .brand-copy strong { font-family: var(--font-display); }
 [hidden] { display: none !important; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
+/* ---- Logo Jaabi ---- */
+.brand-logo { width: 42px; height: 42px; flex: 0 0 auto; }
+.brand-logo .logo-bubble { fill: #b9f4d0; }
+.brand-logo .logo-j { fill: none; stroke: #102b24; stroke-width: 14; stroke-linecap: round; }
+.brand-logo .logo-dot { fill: var(--sun); }
+.boot-screen .brand-logo, .about-mark { width: 64px; height: 64px; }
+.boot-screen .logo-bubble, .about-mark .logo-bubble { fill: #102b24; }
+.boot-screen .logo-j, .about-mark .logo-j { stroke: #b9f4d0; }
+.brand-copy strong { letter-spacing: -1px; }
+.auth-brand .brand-logo { width: 48px; height: 48px; }
+.brand:hover .logo-dot { animation: pop .4s var(--ease-out); }
+
 /* ---- Démarrage ---- */
 .boot-screen { min-height: 100vh; display: grid; place-content: center; justify-items: center; gap: 14px; color: #61736a; }
 .boot-mark { animation: boot-pulse 1.2s ease-in-out infinite; }
