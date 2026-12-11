@@ -421,7 +421,7 @@ td { padding: 12px 10px; border-bottom: 1px solid #f0f3f1; color: #66746b; font-
 }
 /* ---- Palier 1 : modèles, sous-menus, langues, rapports, jours fériés, Asterisk ---- */
 .template-panel { margin-bottom: 16px; }
-.template-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 9px; margin-top: 13px; }
+.template-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; margin-top: 13px; }
 .template-card { display: flex; flex-direction: column; gap: 4px; padding: 11px 12px; border: 1px solid #e3ebe6; border-radius: 8px; color: #50655a; background: #fbfdfb; text-align: left; font-size: 8px; line-height: 1.4; cursor: pointer; }
 .template-card strong { color: #2c4337; font-size: 10px; }
 .template-card:hover, .template-card:focus-visible { border-color: #9dc9aa; background: #f3faf5; }

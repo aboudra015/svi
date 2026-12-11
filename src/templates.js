@@ -99,6 +99,34 @@ export const FLOW_TEMPLATES = Object.freeze([
     },
   },
   {
+    id: "inps",
+    name: "INPS",
+    description: "Employeurs, pensions, prestations familiales, AMO",
+    config: {
+      organization: "Institut National de Prévoyance Sociale (INPS)",
+      greeting: "Bienvenue à l’Institut National de Prévoyance Sociale. Pour parler à un agent à tout moment, tapez 0.",
+      openingTime: "08:00",
+      closingTime: "16:00",
+      services: [
+        submenu("1", "Employeurs et cotisations", "Service des employeurs", [
+          info("1", "Immatriculer une entreprise", "Service des employeurs",
+            "L’immatriculation de l’entreprise et de ses salariés se fait auprès de l’INPS. Le service des employeurs vous indiquera les pièces à fournir."),
+          transfer("2", "Déclaration et paiement des cotisations", "Service du recouvrement"),
+          transfer("3", "Déclarer un accident du travail", "Service des risques professionnels"),
+        ]),
+        submenu("2", "Assurés : pensions et prestations", "Service des prestations", [
+          info("1", "Pension de retraite", "Service des pensions",
+            "La demande de pension de retraite se dépose auprès de l’INPS. Un agent peut vous préciser les pièces à fournir et le délai de traitement."),
+          info("2", "Prestations familiales et maternité", "Service des prestations",
+            "Les prestations familiales et de maternité sont versées aux assurés selon le calendrier de l’INPS. Pour un dossier particulier, parlez à un agent."),
+          info("3", "Assurance maladie obligatoire (AMO)", "Service de l’AMO",
+            "L’INPS gère l’assurance maladie obligatoire des travailleurs du secteur privé. Pour votre carte ou vos droits, parlez à un agent."),
+        ]),
+        callback("3", "Être rappelé au sujet d’un dossier"),
+      ],
+    },
+  },
+  {
     id: "hopital",
     name: "Hôpital",
     description: "Rendez-vous, visites, rappel — sans triage médical",
