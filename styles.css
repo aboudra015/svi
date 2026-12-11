@@ -796,3 +796,36 @@ th { font-size: 12.5px; }
 .org-form label:first-child { flex-basis: 280px; }
 .org-form label:nth-child(2) { flex: 0 1 220px; }
 .org-form select { min-height: 42px; }
+
+/* Modèles de parcours groupés par type */
+.template-group-block + .template-group-block { margin-top: 18px; }
+.template-group-title { margin: 0 0 8px; color: #2c4337; font-family: var(--font-display); font-size: 15px; font-weight: 700; }
+.template-panel .panel-heading { align-items: flex-start; }
+.template-group .panel-heading { align-items: center; }
+.group-empty { margin: 4px 0 0; color: #6b7d72; font-size: 14px; }
+.template-admin-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+.template-admin-card { display: flex; flex-direction: column; gap: 8px; padding: 16px; border: 1px solid #e3ebe6; border-radius: 10px; background: #fff; }
+.template-admin-card.is-disabled { border-style: dashed; background: #f7f9f8; }
+.template-admin-card.is-disabled h3, .template-admin-card.is-disabled p { color: #7c8b82; }
+.template-admin-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.template-admin-card h3 { margin: 0; color: #1f3a2c; font-family: var(--font-display); font-size: 17px; }
+.template-admin-card p { margin: 0; color: #50655a; font-size: 14px; line-height: 1.45; }
+.template-admin-card .template-meta { color: #6b7d72; font-size: 13px; }
+.template-admin-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: auto; padding-top: 6px; }
+.template-editor { display: grid; gap: 16px; }
+.template-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.template-fields label { display: grid; gap: 6px; color: #53645a; font-size: 13px; font-weight: 700; }
+.template-fields .span-2 { grid-column: span 2; }
+.editor-note { margin: 0; }
+.sticky-actions { position: sticky; bottom: 0; z-index: 2; justify-content: flex-end; gap: 10px; padding: 12px 0; background: linear-gradient(to top, #f5f8f6 70%, rgba(245, 248, 246, 0)); }
+@media (max-width: 700px) {
+  .template-fields { grid-template-columns: 1fr; }
+  .template-fields .span-2 { grid-column: auto; }
+}
+.heading-actions .button, .template-panel .panel-heading .small-action { white-space: nowrap; }
+.template-panel .panel-heading + .template-group-block { margin-top: 16px; }
+@media (min-width: 701px) {
+  .brand { margin-bottom: 32px; }
+  .nav-list { gap: 2px; }
+  .nav-link { min-height: 40px; }
+}

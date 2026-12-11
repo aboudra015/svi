@@ -1,3 +1,17 @@
+import { createInitialState, updateFlowConfig, updateOpeningHours } from "./domain.js";
+
+/** Types de modèles, dans l'ordre d'affichage. */
+export const TEMPLATE_CATEGORIES = Object.freeze([
+  { id: "sante", label: "Santé" },
+  { id: "administratif", label: "Service administratif" },
+  { id: "etat_civil", label: "État civil" },
+]);
+const CATEGORY_IDS = TEMPLATE_CATEGORIES.map((category) => category.id);
+
+export function categoryLabel(id) {
+  return TEMPLATE_CATEGORIES.find((category) => category.id === id)?.label ?? "Autre";
+}
+
 /**
  * Modèles de parcours prêts à l'emploi, pour démontrer rapidement le SVI à une administration.
  * Les textes sont des exemples génériques : horaires, pièces à fournir et destinations
@@ -13,6 +27,7 @@ const submenu = (key, label, destination, children) => ({ key, label, destinatio
 export const FLOW_TEMPLATES = Object.freeze([
   {
     id: "mairie",
+    category: "administratif",
     name: "Mairie",
     description: "État civil, services techniques et rappel",
     config: {
@@ -34,6 +49,7 @@ export const FLOW_TEMPLATES = Object.freeze([
   },
   {
     id: "etat-civil",
+    category: "etat_civil",
     name: "Centre d’état civil",
     description: "Naissances, copies d’actes, suivi de dossier",
     config: {
@@ -55,6 +71,7 @@ export const FLOW_TEMPLATES = Object.freeze([
   },
   {
     id: "impots",
+    category: "administratif",
     name: "Centre des impôts",
     description: "Échéances, paiement, accueil des contribuables",
     config: {
@@ -75,6 +92,7 @@ export const FLOW_TEMPLATES = Object.freeze([
   },
   {
     id: "caisse-sociale",
+    category: "administratif",
     name: "Caisse de sécurité sociale",
     description: "Employeurs, assurés, pensions et prestations",
     config: {
@@ -100,6 +118,7 @@ export const FLOW_TEMPLATES = Object.freeze([
   },
   {
     id: "inps",
+    category: "administratif",
     name: "INPS",
     description: "Employeurs, pensions, prestations familiales, AMO",
     config: {
@@ -128,6 +147,7 @@ export const FLOW_TEMPLATES = Object.freeze([
   },
   {
     id: "hopital",
+    category: "sante",
     name: "Hôpital",
     description: "Rendez-vous, visites, rappel — sans triage médical",
     config: {
@@ -148,15 +168,55 @@ export const FLOW_TEMPLATES = Object.freeze([
 /**
  * Applique un modèle : remplace l'organisation, l'accueil, les horaires et le menu.
  * Les langues, jours fériés, extensions, fichiers audio, rappels et statistiques sont conservés.
+ * `template` est un modèle ou son identifiant (cherché dans `list`).
  */
-export function applyTemplate(state, templateId) {
-  const template = FLOW_TEMPLATES.find((item) => item.id === templateId);
-  if (!template) throw new TypeError("Modèle inconnu.");
-  const { config } = structuredClone(template);
+export function applyTemplate(state, template, list = FLOW_TEMPLATES) {
+  const found = typeof template === "string" ? list.find((item) => item.id === template) : template;
+  if (!found?.config) throw new TypeError("Modèle inconnu.");
+  const config = structuredClone(found.config);
   state.config.organization = config.organization;
   state.config.greeting = config.greeting;
   state.config.openingTime = config.openingTime;
   state.config.closingTime = config.closingTime;
   state.config.services = config.services.map((service) => ({ children: [], ...service }));
-  return template;
+  return found;
+}
+
+const clean = (value, max) => (typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, max) : "");
+
+/**
+ * Vérifie un modèle saisi (création ou modification) et renvoie sa forme normalisée.
+ * Lève une TypeError en français si un champ est invalide.
+ */
+export function validateTemplateInput(input) {
+  const name = clean(input?.name, 60);
+  if (name.length < 2) throw new TypeError("Le nom du modèle doit contenir au moins 2 caractères.");
+  if (!CATEGORY_IDS.includes(input?.category)) throw new TypeError("Choisissez le type du modèle.");
+  const description = clean(input?.description, 120);
+  const config = input?.config ?? {};
+  const state = createInitialState();
+  updateFlowConfig(state, { organization: config.organization, greeting: config.greeting, services: config.services });
+  updateOpeningHours(state, config.openingTime, config.closingTime);
+  return {
+    name,
+    category: input.category,
+    description,
+    config: {
+      organization: state.config.organization,
+      greeting: state.config.greeting,
+      openingTime: state.config.openingTime,
+      closingTime: state.config.closingTime,
+      services: state.config.services,
+    },
+  };
+}
+
+/** Regroupe des modèles par type, dans l'ordre des types puis par nom. Les groupes vides sont omis. */
+export function groupTemplates(templates) {
+  return TEMPLATE_CATEGORIES.map((category) => ({
+    ...category,
+    templates: templates
+      .filter((template) => template.category === category.id)
+      .sort((a, b) => a.name.localeCompare(b.name, "fr")),
+  })).filter((group) => group.templates.length);
 }

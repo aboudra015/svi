@@ -156,6 +156,50 @@ test("serveur : comptes, rôles et données par structure", { skip: !DATABASE_UR
   assert.equal(relinked.data.endpoints.length, 1);
   assert.equal((await adminA.get(`/api/orgs/${orgA.id}/state`)).data.organization.templateId, "mairie");
 
+  // ---- Modèles de parcours : groupés par type, créés, modifiés, désactivés ----
+  const listed = (await superAdmin.get("/api/templates")).data.templates;
+  assert.equal(listed.length, FLOW_TEMPLATES.length);
+  assert.equal(listed.find((template) => template.id === "hopital").category, "sante");
+  assert.equal(listed.find((template) => template.id === "mairie").structures, 1);
+  const hospital = FLOW_TEMPLATES.find((template) => template.id === "hopital");
+  const draft = { name: "CSCom de Kalaban", category: "sante", description: "Consultations et vaccinations", config: { ...hospital.config, greeting: "Bienvenue au CSCom. Pour parler à un agent, tapez 0." } };
+  assert.equal((await adminA.post("/api/templates", draft)).status, 403, "réservé au super-administrateur");
+  assert.equal((await superAdmin.post("/api/templates", { ...draft, category: "banque" })).status, 400);
+  assert.equal((await superAdmin.post("/api/templates", { ...draft, config: { ...draft.config, greeting: "" } })).status, 400);
+  assert.equal((await superAdmin.post("/api/templates", { ...draft, config: { ...draft.config, openingTime: "18:00" } })).status, 400);
+  const created = await superAdmin.post("/api/templates", draft);
+  assert.equal(created.status, 201);
+  const cscom = created.data.template;
+  assert.match(cscom.id, /^cscom-de-kalaban-[0-9a-f]{6}$/);
+  assert.equal(cscom.active, true);
+  assert.equal(cscom.builtin, false);
+  assert.equal((await superAdmin.post("/api/templates", { ...draft, name: "cscom de kalaban" })).status, 409);
+
+  const clinic = await superAdmin.post("/api/orgs", { name: "CSCom Kalaban Coro", templateId: cscom.id });
+  assert.equal(clinic.status, 201);
+  const renamed = await superAdmin.patch(`/api/templates/${cscom.id}`, { config: { ...draft.config, greeting: "Bienvenue au centre de santé communautaire." } });
+  assert.equal(renamed.status, 200);
+  assert.equal(renamed.data.template.structures, 1);
+  assert.equal((await superAdmin.get(`/api/orgs/${clinic.data.organization.id}/state`)).data.config.greeting, draft.config.greeting,
+    "une modification ne touche pas les structures sans demande explicite");
+  assert.equal((await adminA.post(`/api/templates/${cscom.id}/apply-linked`)).status, 403);
+  const propagated = await superAdmin.post(`/api/templates/${cscom.id}/apply-linked`);
+  assert.equal(propagated.data.updated, 1);
+  const clinicState = (await superAdmin.get(`/api/orgs/${clinic.data.organization.id}/state`)).data;
+  assert.equal(clinicState.config.greeting, "Bienvenue au centre de santé communautaire.");
+  assert.equal(clinicState.config.organization, "CSCom Kalaban Coro");
+
+  const disabled = await superAdmin.patch(`/api/templates/${cscom.id}`, { active: false });
+  assert.equal(disabled.data.template.active, false);
+  assert.equal((await superAdmin.post("/api/orgs", { name: "CSCom Sabalibougou", templateId: cscom.id })).status, 400, "modèle désactivé non proposé");
+  assert.equal((await adminA.post(`/api/orgs/${orgA.id}/template`, { templateId: cscom.id })).status, 400);
+  assert.equal((await adminA.get("/api/templates")).data.templates.some((template) => template.id === cscom.id), false);
+  assert.equal((await superAdmin.get("/api/templates")).data.templates.find((template) => template.id === cscom.id).active, false);
+  assert.equal((await superAdmin.get(`/api/orgs/${clinic.data.organization.id}/state`)).data.organization.templateId, cscom.id,
+    "les structures rattachées gardent leur lien");
+  assert.equal((await superAdmin.patch(`/api/templates/${cscom.id}`, { active: true })).data.template.active, true);
+  assert.equal((await superAdmin.patch("/api/templates/inconnu", { active: false })).status, 404);
+
   // Appels et rappels (numéros chiffrés en base)
   assert.equal((await adminA.post(`/api/orgs/${orgA.id}/calls`, { option: "1", outcome: "information" })).status, 201);
   assert.equal((await adminA.post(`/api/orgs/${orgA.id}/calls`, { option: "9", outcome: "information" })).status, 400);
