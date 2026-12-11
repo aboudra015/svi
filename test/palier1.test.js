@@ -47,6 +47,9 @@ test("default Mali holidays close the service, including Easter Monday", () => {
   assert.equal(holidayOn(state.config.holidays, new Date(2026, 8, 22, 10)), "Fête de l’Indépendance");
   assert.equal(holidayOn(state.config.holidays, new Date(2027, 2, 29, 10)), "Lundi de Pâques");
   assert.equal(holidayOn(state.config.holidays, new Date(2026, 8, 23, 10)), null);
+  assert.equal(holidayOn(state.config.holidays, new Date(2027, 0, 14, 10)), "Journée de la Souveraineté retrouvée");
+  assert.match(holidayOn(state.config.holidays, new Date(2027, 4, 17, 10)), /^Tabaski/);
+  assert.equal(holidayOn(state.config.holidays, new Date(2028, 4, 17, 10)), null, "2027 forecasts do not repeat");
   const status = openingStatus(state.config, new Date(2026, 8, 22, 10)); // mardi 22 septembre 2026
   assert.deepEqual(status, { open: false, reason: "ferie", holiday: "Fête de l’Indépendance" });
   assert.equal(openingStatus(state.config, new Date(2026, 8, 23, 10)).open, true);
@@ -157,7 +160,7 @@ test("configuration export and import round-trip, re-linking local audio by name
   addAudioAsset(source, asset("x1", "accueil-bm.wav", 321));
   assignAudioPrompt(source, "bm", "greeting", "x1");
   addEndpoint(source, { extension: "2001", label: "Service des employeurs", type: "softphone" });
-  addHoliday(source, { kind: "date", date: "2027-05-17", label: "Tabaski" });
+  addHoliday(source, { kind: "date", date: "2027-06-15", label: "Achoura" });
   const exported = JSON.parse(JSON.stringify(buildConfigurationExport(source)));
   assert.equal(JSON.stringify(exported).includes("x1"), false, "no internal asset id leaks");
 
@@ -173,7 +176,7 @@ test("configuration export and import round-trip, re-linking local audio by name
   assert.equal(promptAssetId(target.config, "bm", "greeting"), "local-9");
   assert.equal(target.endpoints[0].extension, "2001");
   assert.notEqual(target.endpoints[0].id, source.endpoints[0].id);
-  assert.ok(target.config.holidays.some((holiday) => holiday.label === "Tabaski"));
+  assert.ok(target.config.holidays.some((holiday) => holiday.label === "Achoura"));
   assert.equal(target.calls.length, 1, "statistics kept");
   assert.equal(target.callbacks.length, 1, "callbacks kept");
 
