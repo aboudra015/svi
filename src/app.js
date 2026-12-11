@@ -1,6 +1,7 @@
 import {
   AUDIO_PROMPT_KEYS,
   DEFAULT_CONFIG,
+  MAX_AUDIO_FILES,
   STORAGE_KEY,
   addAudioAsset,
   addCallback,
@@ -10,12 +11,17 @@ import {
   buildEndpointExport,
   createInitialState,
   getMetrics,
+  isOpenAt,
   normalizeState,
+  outcomeForAction,
+  purgeExpired,
   removeAudioAsset,
   removeEndpoint,
   recordCall,
   updateEndpoint,
   updateCallbackStatus,
+  updateFlowConfig,
+  updateOpeningHours,
   validateAudioFile,
   validatePbxHost,
   validatePhone,
@@ -24,8 +30,16 @@ import {
   clearAudioFiles,
   deleteAudioFile,
   getAudioFile,
+  listAudioFileIds,
   saveAudioFile,
 } from "./audio-store.js";
+
+const ACTION_LABELS = {
+  information: "Diffuser une information",
+  transfert: "Transférer (simulé)",
+  rappel: "Proposer un rappel",
+};
+const FOCUSABLE = "button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), audio[controls], [tabindex]:not([tabindex='-1'])";
 
 const pageContent = document.querySelector("#page-content");
 const overlayRoot = document.querySelector("#overlay-root");
@@ -41,6 +55,7 @@ const titles = {
   reglages: "Réglages",
 };
 
+let stateLoadedFromStorage = false;
 let state = loadState();
 let activePage = "accueil";
 let simulator = null;
@@ -49,6 +64,9 @@ let editingEndpointId = null;
 let audioBlobs = new Map();
 let audioObjectUrls = [];
 let audioFilesReady = false;
+let uploadInProgress = false;
+let overlayReturnFocus = null;
+let overlayReturnSelector = null;
 let toastTimer;
 
 document.querySelector("#current-year").textContent = new Date().getFullYear();
@@ -71,7 +89,9 @@ void restoreAudioFiles();
 function loadState() {
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
-    return normalizeState(saved ? JSON.parse(saved) : createInitialState());
+    const loaded = normalizeState(saved ? JSON.parse(saved) : createInitialState());
+    stateLoadedFromStorage = Boolean(saved);
+    return loaded;
   } catch (error) {
     console.error("Impossible de lire les données de démonstration.", error);
     return createInitialState();
@@ -102,6 +122,7 @@ function navigate(page) {
 }
 
 function render() {
+  if (purgeExpired(state)) saveState();
   document.querySelector("#callback-count").textContent =
     state.callbacks.filter((item) => item.status === "pending").length;
   const views = {
@@ -116,20 +137,32 @@ function render() {
   };
   revokeAudioObjectUrls();
   pageContent.innerHTML = views[activePage]();
+  applyBarSizes(pageContent);
+}
+
+/** Les dimensions des barres sont appliquées en JavaScript : aucun attribut style= n’est requis (compatible CSP). */
+function applyBarSizes(root) {
+  root.querySelectorAll("[data-bar-height]").forEach((element) => {
+    element.style.height = `${Number(element.dataset.barHeight)}%`;
+  });
+  root.querySelectorAll("[data-bar-width]").forEach((element) => {
+    element.style.width = `${Number(element.dataset.barWidth)}%`;
+  });
 }
 
 function renderEndpoints() {
   const endpoints = state.endpoints;
+  const editing = editingEndpointId ? endpoints.find((item) => item.id === editingEndpointId) : null;
   return `
     <section class="page-heading"><div><p class="eyebrow">COMPTES ET POSTES</p><h1>Extensions &amp; postes</h1><p class="muted">Préparez les profils des softphones et documentez les postes analogiques raccordés derrière une passerelle.</p></div><button class="button button-secondary" data-action="export-config">↓ Exporter les paramètres</button></section>
     <div class="notice notice-warn"><span class="notice-icon">!</span><div><strong>Configuration descriptive, sans provisionnement</strong><p>Aucun compte n’est créé sur un PBX et aucun appareil n’est contacté. Un softphone devra être configuré manuellement avec des identifiants créés sur une infrastructure PBX sécurisée. Un téléphone analogique nécessite un port FXS réel derrière sa passerelle.</p></div></div>
     <div class="endpoint-layout">
-      <section class="panel endpoint-editor"><div class="panel-heading"><div><h2>${editingEndpointId ? "Modifier un poste" : "Ajouter un poste ou une extension"}</h2><p>Numéro d’extension interne de 3 à 6 chiffres</p></div>${editingEndpointId ? `<button class="text-button" data-action="cancel-endpoint-edit">Annuler</button>` : ""}</div>
+      <section class="panel endpoint-editor"><div class="panel-heading"><div><h2>${editing ? "Modifier un poste" : "Ajouter un poste ou une extension"}</h2><p>Numéro d’extension interne de 3 à 6 chiffres</p></div>${editing ? `<button class="text-button" data-action="cancel-endpoint-edit">Annuler</button>` : ""}</div>
         <form id="endpoint-form" class="form-stack">
-          <div class="endpoint-form-row"><label>Numéro d’extension<input name="extension" inputmode="numeric" pattern="[0-9]{3,6}" minlength="3" maxlength="6" placeholder="2001" required value="${editingEndpointId ? escapeAttr(endpoints.find((item) => item.id === editingEndpointId)?.extension ?? "") : ""}"></label><label>Nom du poste ou de l’agent<input name="label" maxlength="60" placeholder="Accueil principal" required value="${editingEndpointId ? escapeAttr(endpoints.find((item) => item.id === editingEndpointId)?.label ?? "") : ""}"></label></div>
-          <label>Type de terminal<select name="type" ${editingEndpointId ? "disabled" : ""}><option value="softphone" ${editingEndpointId && endpoints.find((item) => item.id === editingEndpointId)?.type === "softphone" ? "selected" : ""}>Softphone SIP</option><option value="analog" ${editingEndpointId && endpoints.find((item) => item.id === editingEndpointId)?.type === "analog" ? "selected" : ""}>Téléphone analogique via passerelle</option></select></label>
-          <div class="analog-fields ${editingEndpointId && endpoints.find((item) => item.id === editingEndpointId)?.type === "analog" ? "" : "hidden"}"><label>Nom / emplacement de la passerelle FXS<input name="gateway" maxlength="60" placeholder="Passerelle accueil · baie réseau" value="${escapeAttr(editingEndpointId ? endpoints.find((item) => item.id === editingEndpointId)?.gateway ?? "" : "")}"></label><label>Port FXS de la passerelle<input name="port" maxlength="30" placeholder="FXS 1" value="${escapeAttr(editingEndpointId ? endpoints.find((item) => item.id === editingEndpointId)?.port ?? "" : "")}"></label><p class="field-hint">Ces champs décrivent un raccordement sur site. L’interface analogique n’est pas pilotée à distance.</p></div>
-          <div class="endpoint-form-actions"><span class="field-hint">Pas de mot de passe ni de secret SIP dans le navigateur.</span><button class="button button-primary" type="submit">${editingEndpointId ? "Enregistrer les modifications" : "Ajouter l’extension"}</button></div>
+          <div class="endpoint-form-row"><label>Numéro d’extension<input name="extension" inputmode="numeric" pattern="[0-9]{3,6}" minlength="3" maxlength="6" placeholder="2001" required value="${escapeAttr(editing?.extension ?? "")}"></label><label>Nom du poste ou de l’agent<input name="label" maxlength="60" placeholder="Accueil principal" required value="${escapeAttr(editing?.label ?? "")}"></label></div>
+          <label>Type de terminal<select name="type" ${editing ? "disabled" : ""}><option value="softphone" ${editing?.type === "softphone" ? "selected" : ""}>Softphone SIP</option><option value="analog" ${editing?.type === "analog" ? "selected" : ""}>Téléphone analogique via passerelle</option></select></label>
+          <div class="analog-fields ${editing?.type === "analog" ? "" : "hidden"}"><label>Nom / emplacement de la passerelle FXS<input name="gateway" maxlength="60" placeholder="Passerelle accueil · baie réseau" value="${escapeAttr(editing?.gateway ?? "")}"></label><label>Port FXS de la passerelle<input name="port" maxlength="30" placeholder="FXS 1" value="${escapeAttr(editing?.port ?? "")}"></label><p class="field-hint">Ces champs décrivent un raccordement sur site. L’interface analogique n’est pas pilotée à distance.</p></div>
+          <div class="endpoint-form-actions"><span class="field-hint">Pas de mot de passe ni de secret SIP dans le navigateur.</span><button class="button button-primary" type="submit">${editing ? "Enregistrer les modifications" : "Ajouter l’extension"}</button></div>
         </form>
       </section>
       <section class="panel pbx-settings"><div class="panel-heading"><div><h2>Profil PBX de référence</h2><p>Valeurs à reprendre lors d’un paramétrage manuel et sécurisé.</p></div><span class="subtle-badge">Non connecté</span></div>
@@ -239,11 +272,11 @@ function renderHome() {
     <div class="dashboard-grid">
       <section class="panel activity-panel">
         <div class="panel-heading"><div><h2>Activité des 7 derniers jours</h2><p>Appels de démonstration, sans identifiant d’appelant</p></div><span class="subtle-badge">Agrégé</span></div>
-        ${metrics.total ? `<div class="chart" role="img" aria-label="Graphique des appels simulés sur les sept derniers jours">${metrics.daily.map((day) => `<div class="chart-column"><span class="chart-value">${day.count || ""}</span><div class="chart-bar-wrap"><div class="chart-bar" style="height:${Math.max(3, (day.count / max) * 100)}%"></div></div><span class="chart-label">${escapeHtml(day.label)}</span></div>`).join("")}</div>` : `<div class="empty-chart"><span class="empty-chart-icon">▥</span><strong>Pas encore d’activité</strong><span>Lancez une simulation pour voir les premiers indicateurs.</span></div>`}
+        ${metrics.total ? `<div class="chart" role="img" aria-label="Graphique des appels simulés sur les sept derniers jours">${metrics.daily.map((day) => `<div class="chart-column"><span class="chart-value">${day.count || ""}</span><div class="chart-bar-wrap"><div class="chart-bar" data-bar-height="${Math.max(3, (day.count / max) * 100)}"></div></div><span class="chart-label">${escapeHtml(day.label)}</span></div>`).join("")}</div>` : `<div class="empty-chart"><span class="empty-chart-icon">▥</span><strong>Pas encore d’activité</strong><span>Lancez une simulation pour voir les premiers indicateurs.</span></div>`}
       </section>
       <section class="panel quick-panel">
         <div class="panel-heading"><div><h2>Votre parcours vocal</h2><p>${name} · Français</p></div><span class="status-label"><span class="status-dot"></span>Prêt à tester</span></div>
-        <div class="flow-preview"><div class="flow-node"><span class="flow-node-icon">◖</span><span><strong>Message d’accueil</strong><small>${escapeHtml(truncate(state.config.greeting, 73))}</small></span></div><div class="flow-connector"></div><div class="flow-node"><span class="flow-node-icon alt">⌘</span><span><strong>Menu à 3 choix</strong><small>Information, services, demande de rappel</small></span></div><div class="flow-connector"></div><div class="flow-node"><span class="flow-node-icon warm">↗</span><span><strong>Agent humain</strong><small>Option 0 · Transfert simulé</small></span></div></div>
+        <div class="flow-preview"><div class="flow-node"><span class="flow-node-icon">◖</span><span><strong>Message d’accueil</strong><small>${escapeHtml(truncate(state.config.greeting, 73))}</small></span></div><div class="flow-connector"></div><div class="flow-node"><span class="flow-node-icon alt">⌘</span><span><strong>Menu à 3 choix</strong><small>${escapeHtml(truncate(state.config.services.map((service) => service.label).join(", "), 73))}</small></span></div><div class="flow-connector"></div><div class="flow-node"><span class="flow-node-icon warm">↗</span><span><strong>Agent humain</strong><small>Option 0 · Transfert simulé</small></span></div></div>
         <button class="text-button" data-page-link="parcours">Configurer le parcours <span>→</span></button>
       </section>
     </div>
@@ -262,7 +295,7 @@ function renderFlow() {
         <form id="flow-form" class="form-stack">
           <label>Nom de l’organisation<input name="organization" required maxlength="80" value="${escapeAttr(state.config.organization)}"></label>
           <label>Message d’accueil<textarea name="greeting" required maxlength="240" rows="3">${escapeHtml(state.config.greeting)}</textarea><span class="field-hint">Court et clair · ${state.config.greeting.length}/240 caractères</span></label>
-          <div class="service-list">${state.config.services.map((service) => `<div class="service-row"><span class="keycap">${service.key}</span><div class="service-fields"><label>Libellé<input name="label-${service.key}" required maxlength="48" value="${escapeAttr(service.label)}"></label><label>Destination de démonstration<input name="destination-${service.key}" required maxlength="48" value="${escapeAttr(service.destination)}"></label></div></div>`).join("")}<div class="service-row"><span class="keycap agent-key">0</span><div class="service-fixed"><strong>Parler à un agent</strong><small>Sortie humaine toujours affichée · transfert simulé</small></div><span class="always-on">TOUJOURS ACTIF</span></div></div>
+          <div class="service-list">${state.config.services.map((service) => `<div class="service-row"><span class="keycap">${service.key}</span><div class="service-fields"><label>Libellé<input name="label-${service.key}" required maxlength="48" value="${escapeAttr(service.label)}"></label><label>Destination de démonstration<input name="destination-${service.key}" required maxlength="48" value="${escapeAttr(service.destination)}"></label><label>Action à l’appui<select name="action-${service.key}">${Object.entries(ACTION_LABELS).map(([value, text]) => `<option value="${value}" ${service.action === value ? "selected" : ""}>${text}</option>`).join("")}</select></label></div></div>`).join("")}<div class="service-row"><span class="keycap agent-key">0</span><div class="service-fixed"><strong>Parler à un agent</strong><small>Sortie humaine toujours affichée · transfert simulé</small></div><span class="always-on">TOUJOURS ACTIF</span></div></div>
           <div class="form-actions"><span class="field-hint">Aucun contenu sensible ou médical dans le menu.</span><button class="button button-primary" type="submit">Enregistrer le parcours</button></div>
         </form>
       </section>
@@ -289,12 +322,13 @@ function renderReports() {
     ["Transfert simulé", metrics.outcomes.transferred, "blue"],
     ["Rappel demandé", metrics.outcomes.callback, "gold"],
     ["Appel interrompu", metrics.outcomes.abandoned, "muted"],
+    ["Hors horaires", metrics.outcomes.closed, "muted"],
   ];
   return `
     <section class="page-heading"><div><p class="eyebrow">MESURE DE L’ACCUEIL</p><h1>Rapports d’activité</h1><p class="muted">Indicateurs issus des simulations sur cet appareil, sans numéro d’appelant ni enregistrement.</p></div><span class="subtle-badge">Rétention : 30 jours</span></section>
     <div class="kpi-grid report-kpis">${metricCard("Appels simulés", metrics.total, "Sur les 30 derniers jours", "◫")}${metricCard("Aujourd’hui", metrics.today, "Appels simulés", "◷")}${metricCard("Rappels demandés", metrics.outcomes.callback, "Historique conservé 30 jours", "↗")}${metricCard("Taux de transfert", `${metrics.transferRate}%`, "Sur les simulations", "⇢")}</div>
-    <div class="reports-grid"><section class="panel"><div class="panel-heading"><div><h2>Volume journalier</h2><p>Sept derniers jours · données agrégées</p></div></div>${metrics.total ? `<div class="chart report-chart">${metrics.daily.map((day) => `<div class="chart-column"><span class="chart-value">${day.count || ""}</span><div class="chart-bar-wrap"><div class="chart-bar" style="height:${Math.max(3, (day.count / max) * 100)}%"></div></div><span class="chart-label">${escapeHtml(day.label)}</span></div>`).join("")}</div>` : emptyState("Aucun appel simulé", "Les indicateurs apparaîtront après vos premiers tests.")}</section>
-      <section class="panel"><div class="panel-heading"><div><h2>Issue des appels</h2><p>Répartition des sessions simulées</p></div></div><div class="outcome-list">${items.map(([label, count, color]) => `<div class="outcome-item"><span class="outcome-dot ${color}"></span><span>${label}</span><strong>${count}</strong><div class="outcome-track"><span class="${color}" style="width:${(count / totalOutcomes) * 100}%"></span></div></div>`).join("")}</div></section></div>
+    <div class="reports-grid"><section class="panel"><div class="panel-heading"><div><h2>Volume journalier</h2><p>Sept derniers jours · données agrégées</p></div></div>${metrics.total ? `<div class="chart report-chart">${metrics.daily.map((day) => `<div class="chart-column"><span class="chart-value">${day.count || ""}</span><div class="chart-bar-wrap"><div class="chart-bar" data-bar-height="${Math.max(3, (day.count / max) * 100)}"></div></div><span class="chart-label">${escapeHtml(day.label)}</span></div>`).join("")}</div>` : emptyState("Aucun appel simulé", "Les indicateurs apparaîtront après vos premiers tests.")}</section>
+      <section class="panel"><div class="panel-heading"><div><h2>Issue des appels</h2><p>Répartition des sessions simulées</p></div></div><div class="outcome-list">${items.map(([label, count, color]) => `<div class="outcome-item"><span class="outcome-dot ${color}"></span><span>${label}</span><strong>${count}</strong><div class="outcome-track"><span class="${color}" data-bar-width="${(count / totalOutcomes) * 100}"></span></div></div>`).join("")}</div></section></div>
     <div class="notice notice-neutral"><span class="notice-icon">i</span><div><strong>Ces rapports ne sont pas des statistiques de production</strong><p>Les appels réels, la disponibilité opérateur et les SLA nécessitent une intégration téléphonique et une mesure validée sur site.</p></div></div>`;
 }
 
@@ -375,7 +409,15 @@ function handleClick(event) {
   }
   if (action === "sim-key") chooseMenu(button.dataset.key);
   if (action === "sim-close") closeSimulator(true);
-  if (action === "sim-back") showSimulatorMenu();
+  if (action === "sim-back") showSimulatorHome();
+  if (action === "sim-open-anyway") {
+    simulator.closedMode = false;
+    simulator.pendingOutcome = null;
+    showSimulatorMenu();
+  }
+  if (action === "sim-closed-callback") showCallbackForm(button.dataset.key);
+  if (action === "dismiss-about" || action === "cancel-clear") hideOverlay();
+  if (action === "confirm-clear") void clearAllData();
   if (action === "complete-callback") {
     updateCallbackStatus(state, id, "completed");
     saveState();
@@ -395,28 +437,35 @@ function handleSubmit(event) {
   if (event.target.id === "flow-form") {
     event.preventDefault();
     const form = new FormData(event.target);
-    state.config.organization = form.get("organization").trim();
-    state.config.greeting = form.get("greeting").trim();
-    state.config.services = DEFAULT_CONFIG.services.map((service) => ({
-      ...service,
-      label: form.get(`label-${service.key}`).trim(),
-      destination: form.get(`destination-${service.key}`).trim(),
-    }));
-    saveState();
-    render();
-    showToast("Parcours vocal enregistré.");
+    try {
+      updateFlowConfig(state, {
+        organization: form.get("organization"),
+        greeting: form.get("greeting"),
+        services: DEFAULT_CONFIG.services.map((service) => ({
+          key: service.key,
+          label: form.get(`label-${service.key}`),
+          destination: form.get(`destination-${service.key}`),
+          action: form.get(`action-${service.key}`),
+        })),
+      });
+      saveState();
+      render();
+      showToast("Parcours vocal enregistré.");
+    } catch (error) {
+      showToast(error.message, "error");
+    }
   }
   if (event.target.id === "hours-form") {
     event.preventDefault();
     const form = new FormData(event.target);
-    const opening = form.get("openingTime");
-    const closing = form.get("closingTime");
-    if (opening >= closing) return showToast("L’heure d’ouverture doit précéder la fermeture.", "error");
-    state.config.openingTime = opening;
-    state.config.closingTime = closing;
-    saveState();
-    render();
-    showToast("Horaires enregistrés.");
+    try {
+      updateOpeningHours(state, form.get("openingTime"), form.get("closingTime"));
+      saveState();
+      render();
+      showToast("Horaires enregistrés.");
+    } catch (error) {
+      showToast(error.message, "error");
+    }
   }
   if (event.target.id === "endpoint-form") {
     event.preventDefault();
@@ -485,7 +534,7 @@ function handleSubmit(event) {
     }
     try {
       addCallback(state, { phone, reason: form.get("reason") });
-      recordSimulatorOutcome({ option: "3", outcome: "rappel_demande" });
+      recordSimulatorOutcome({ option: simulator.callbackKey ?? "3", outcome: "rappel_demande" });
       saveState();
       finishSimulation("Votre demande de rappel est enregistrée sur cet appareil.");
     } catch (error) {
@@ -504,54 +553,183 @@ function handleChange(event) {
 }
 
 function handleKeydown(event) {
-  if (event.key === "Escape" && simulator) closeSimulator(true);
+  const dialog = overlayRoot.querySelector("[role=dialog]");
+  if (event.key === "Escape" && dialog) {
+    event.preventDefault();
+    if (simulator) closeSimulator(true);
+    else hideOverlay();
+    return;
+  }
+  if (event.key === "Tab" && dialog) {
+    trapFocus(event, dialog);
+    return;
+  }
   if (!simulator || simulator.screen !== "menu") return;
   if (/^\d$/.test(event.key)) chooseMenu(event.key);
 }
 
+/** Garde le focus clavier à l’intérieur de la fenêtre ouverte. */
+function trapFocus(event, dialog) {
+  const focusable = [...dialog.querySelectorAll(FOCUSABLE)].filter((element) => element.offsetParent !== null);
+  if (!focusable.length) return;
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (!dialog.contains(document.activeElement)) {
+    event.preventDefault();
+    first.focus();
+  } else if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    first.focus();
+  }
+}
+
+/** Ouvre une fenêtre modale, mémorise l’élément qui avait le focus et place le focus dans la fenêtre. */
+function showOverlay(html, focusSelector) {
+  if (!overlayRoot.innerHTML) {
+    overlayReturnFocus = document.activeElement;
+    const action = overlayReturnFocus?.dataset?.action;
+    overlayReturnSelector = action ? `[data-action="${action}"]` : null;
+  }
+  overlayRoot.innerHTML = html;
+  const dialog = overlayRoot.querySelector("[role=dialog]");
+  const target = (focusSelector && overlayRoot.querySelector(focusSelector)) ||
+    dialog?.querySelector(FOCUSABLE);
+  target?.focus();
+}
+
+/** Ferme la fenêtre et rend le focus à l’élément d’origine (ou à son équivalent après un nouveau rendu). */
+function hideOverlay() {
+  overlayRoot.innerHTML = "";
+  let target = overlayReturnFocus?.isConnected ? overlayReturnFocus : null;
+  if (!target && overlayReturnSelector) target = pageContent.querySelector(overlayReturnSelector);
+  if (!target) {
+    target = pageContent.querySelector("h1");
+    target?.setAttribute("tabindex", "-1");
+  }
+  target?.focus();
+  overlayReturnFocus = null;
+  overlayReturnSelector = null;
+}
+
 function startSimulator() {
-  simulator = { screen: "menu", invalid: 0, pendingOutcome: null, recorded: false };
-  showSimulatorMenu();
+  simulator = {
+    screen: "menu",
+    invalid: 0,
+    pendingOutcome: null,
+    recorded: false,
+    callbackKey: null,
+    closedMode: !isOpenAt(state.config),
+  };
+  showSimulatorHome();
+}
+
+function showSimulatorHome() {
+  if (!simulator) return;
+  if (simulator.closedMode) showClosedScreen();
+  else showSimulatorMenu();
+}
+
+function simFrame({ label, body, footer, result = true, focus }) {
+  showOverlay(`<div class="modal-backdrop" data-action="sim-close"><section class="sim-modal${result ? " result-modal" : ""}" role="dialog" aria-modal="true" aria-labelledby="sim-title"><div class="sim-header"><div><span class="sim-live-dot"></span><span>${label}</span></div><button class="modal-close" data-action="sim-close" aria-label="Fermer">×</button></div>${body}<div class="sim-footer">${footer}</div></section></div>`, focus);
 }
 
 function showSimulatorMenu() {
   if (!simulator) return;
   simulator.screen = "menu";
-  overlayRoot.innerHTML = `<div class="modal-backdrop" data-action="sim-close"><section class="sim-modal" role="dialog" aria-modal="true" aria-labelledby="sim-title" onclick="event.stopPropagation()"><div class="sim-header"><div><span class="sim-live-dot"></span><span>SIMULATION LOCALE</span></div><button class="modal-close" data-action="sim-close" aria-label="Fermer">×</button></div><div class="sim-body"><p class="eyebrow">APPEL ENTRANT · TEST</p><h2 id="sim-title">${escapeHtml(state.config.organization)}</h2><p class="sim-greeting">« ${escapeHtml(state.config.greeting)} »</p>${assignedAudioPlayer("greeting", "Écouter l’annonce d’accueil") }<p class="sim-prompt">Choisissez une option pour continuer :</p><div class="sim-options">${state.config.services.map((service) => `<button class="sim-option" data-action="sim-key" data-key="${service.key}"><span class="keycap">${service.key}</span><span>${escapeHtml(service.label)}</span><span class="option-chevron">›</span></button>`).join("")}<button class="sim-option agent-option" data-action="sim-key" data-key="0"><span class="keycap agent-key">0</span><span>Parler à un agent</span><span class="option-chevron">›</span></button></div><p class="sim-hint">Clavier : touches numériques · Aucun appel réel n’est effectué.</p></div><div class="sim-footer"><span>◖ &nbsp;Durée simulée : 00:00</span><button class="text-button hangup-button" data-action="sim-close">Terminer le test</button></div></section></div>`;
-  overlayRoot.querySelector(".sim-option").focus();
+  simFrame({
+    label: "SIMULATION LOCALE",
+    result: false,
+    focus: ".sim-option",
+    body: `<div class="sim-body"><p class="eyebrow">APPEL ENTRANT · TEST</p><h2 id="sim-title">${escapeHtml(state.config.organization)}</h2><p class="sim-greeting">« ${escapeHtml(state.config.greeting)} »</p>${assignedAudioPlayer("greeting", "Écouter l’annonce d’accueil")}<p class="sim-prompt">Choisissez une option pour continuer :</p><div class="sim-options">${state.config.services.map((service) => `<button class="sim-option" data-action="sim-key" data-key="${service.key}"><span class="keycap">${service.key}</span><span>${escapeHtml(service.label)}</span><span class="option-chevron">›</span></button>`).join("")}<button class="sim-option agent-option" data-action="sim-key" data-key="0"><span class="keycap agent-key">0</span><span>Parler à un agent</span><span class="option-chevron">›</span></button></div><p class="sim-hint">Clavier : touches numériques · Aucun appel réel n’est effectué.</p></div>`,
+    footer: `<span>◖ &nbsp;Durée simulée : 00:00</span><button class="text-button hangup-button" data-action="sim-close">Terminer le test</button>`,
+  });
+}
+
+/** Écran affiché hors des horaires d’ouverture : annonce de fermeture et, si configuré, demande de rappel. */
+function showClosedScreen() {
+  simulator.screen = "closed";
+  simulator.pendingOutcome = { option: "aucune", outcome: "hors_horaires" };
+  const callbackService = state.config.services.find((service) => service.action === "rappel");
+  simFrame({
+    label: "HORS HORAIRES",
+    body: `<div class="result-content"><span class="result-icon transfer-result">◷</span><h2 id="sim-title">Service fermé</h2><p>${escapeHtml(state.config.organization)} est ouvert du lundi au vendredi, de ${escapeHtml(state.config.openingTime)} à ${escapeHtml(state.config.closingTime)}.</p>${assignedAudioPlayer("closed", "Écouter l’annonce de fermeture")}<div class="sim-callout">L’heure de cet appareil est hors des horaires configurés. Le menu n’est pas proposé à l’appelant.</div>${callbackService ? `<button class="button button-primary" data-action="sim-closed-callback" data-key="${callbackService.key}">Demander un rappel</button>` : ""}<button class="text-button back-menu" data-action="sim-open-anyway">Tester le menu comme pendant les horaires →</button></div>`,
+    footer: `<span>◖ &nbsp;Résultat enregistré sans donnée d’appelant</span><button class="text-button hangup-button" data-action="sim-close">Terminer</button>`,
+  });
 }
 
 function chooseMenu(key) {
   if (!simulator || simulator.screen !== "menu") return;
-  if (key === "1") {
-    simulator.pendingOutcome = { option: "1", outcome: "information" };
-    simulator.screen = "info";
-    overlayRoot.innerHTML = `<div class="modal-backdrop" data-action="sim-close"><section class="sim-modal result-modal" role="dialog" aria-modal="true" aria-labelledby="sim-title" onclick="event.stopPropagation()"><div class="sim-header"><div><span class="sim-live-dot"></span><span>OPTION 1 · INFORMATION</span></div><button class="modal-close" data-action="sim-close" aria-label="Fermer">×</button></div><div class="result-content"><span class="result-icon info-result">i</span><h2 id="sim-title">Information</h2><p>Le service d’accueil est ouvert du lundi au vendredi, de ${escapeHtml(state.config.openingTime)} à ${escapeHtml(state.config.closingTime)}.</p>${assignedAudioPlayer("1", "Écouter l’annonce de l’option 1")}<div class="sim-callout">Message de démonstration · Les horaires doivent être confirmés par l’organisation.</div><button class="button button-primary" data-action="sim-back">Retour au menu</button></div><div class="sim-footer"><span>◖ &nbsp;Résultat enregistré sans donnée d’appelant</span><button class="text-button hangup-button" data-action="sim-close">Terminer</button></div></section></div>`;
-  } else if (key === "2" || key === "0") {
-    const service = key === "0" ? null : state.config.services.find((item) => item.key === key);
-    simulator.pendingOutcome = { option: key, outcome: "transfert_simule" };
-    simulator.screen = "transfer";
-    overlayRoot.innerHTML = `<div class="modal-backdrop" data-action="sim-close"><section class="sim-modal result-modal" role="dialog" aria-modal="true" aria-labelledby="sim-title" onclick="event.stopPropagation()"><div class="sim-header"><div><span class="sim-live-dot"></span><span>TRANSFERT SIMULÉ</span></div><button class="modal-close" data-action="sim-close" aria-label="Fermer">×</button></div><div class="result-content"><span class="result-icon transfer-result">⇢</span><h2 id="sim-title">${key === "0" ? "Option agent" : escapeHtml(service.label)}</h2><p>Dans un déploiement réel, cet appel serait dirigé vers <strong>${key === "0" ? "un agent" : escapeHtml(service.destination)}</strong>.</p>${key === "2" ? assignedAudioPlayer("2", "Écouter l’annonce de l’option 2") : ""}<div class="sim-callout">Aucun poste ou numéro téléphonique n’est configuré. Le transfert n’a pas lieu.</div><button class="button button-primary" data-action="sim-back">Retour au menu</button></div><div class="sim-footer"><span>◖ &nbsp;Résultat enregistré sans donnée d’appelant</span><button class="text-button hangup-button" data-action="sim-close">Terminer</button></div></section></div>`;
-  } else if (key === "3") {
-    simulator.screen = "callback";
-    overlayRoot.innerHTML = `<div class="modal-backdrop" data-action="sim-close"><section class="sim-modal result-modal" role="dialog" aria-modal="true" aria-labelledby="sim-title" onclick="event.stopPropagation()"><div class="sim-header"><div><span class="sim-live-dot"></span><span>OPTION 3 · DEMANDE DE RAPPEL</span></div><button class="modal-close" data-action="sim-close" aria-label="Fermer">×</button></div><div class="result-content callback-form-content"><span class="result-icon callback-result">↗</span><h2 id="sim-title">Être rappelé</h2><p>Seules les informations nécessaires au rappel sont demandées. N’indiquez aucun détail sensible.</p>${assignedAudioPlayer("3", "Écouter l’annonce de l’option 3")}<form id="callback-form" class="form-stack"><label>Numéro de téléphone<input id="callback-phone" name="phone" type="tel" autocomplete="tel" inputmode="tel" placeholder="70 12 34 56" required aria-describedby="callback-phone-error"><span id="callback-phone-error" class="field-error" aria-live="polite"></span></label><label>Motif général<select name="reason" required><option value="information">Demande d’information</option><option value="rendez-vous">Rendez-vous</option><option value="autre">Autre demande</option></select></label><p class="consent-note">En demandant ce rappel, vous acceptez que ce numéro soit utilisé uniquement pour vous recontacter au sujet de cette demande.</p><button class="button button-primary" type="submit">Confirmer ma demande</button></form><button class="text-button back-menu" data-action="sim-back">← Retour au menu</button></div><div class="sim-footer"><span>◖ &nbsp;Le numéro ne sera pas ajouté aux rapports</span><button class="text-button hangup-button" data-action="sim-close">Annuler</button></div></section></div>`;
-    document.querySelector("#callback-phone").focus();
+  if (key === "0") return showTransfer(null);
+  const service = state.config.services.find((item) => item.key === key);
+  if (!service) return handleInvalidKey();
+  simulator.invalid = 0;
+  if (service.action === "information") showInformation(service);
+  else if (service.action === "transfert") showTransfer(service);
+  else if (service.action === "rappel") showCallbackForm(service.key);
+}
+
+function showInformation(service) {
+  simulator.pendingOutcome = { option: service.key, outcome: outcomeForAction("information") };
+  simulator.screen = "info";
+  simFrame({
+    label: `OPTION ${service.key} · INFORMATION`,
+    focus: "[data-action=sim-back]",
+    body: `<div class="result-content"><span class="result-icon info-result">i</span><h2 id="sim-title">${escapeHtml(service.label)}</h2><p>Le service d’accueil est ouvert du lundi au vendredi, de ${escapeHtml(state.config.openingTime)} à ${escapeHtml(state.config.closingTime)}.</p>${assignedAudioPlayer(service.key, `Écouter l’annonce de l’option ${service.key}`)}<div class="sim-callout">Message de démonstration · Les horaires doivent être confirmés par l’organisation.</div><button class="button button-primary" data-action="sim-back">Retour au menu</button></div>`,
+    footer: `<span>◖ &nbsp;Résultat enregistré sans donnée d’appelant</span><button class="text-button hangup-button" data-action="sim-close">Terminer</button>`,
+  });
+}
+
+function showTransfer(service) {
+  simulator.pendingOutcome = { option: service?.key ?? "0", outcome: outcomeForAction("transfert") };
+  simulator.screen = "transfer";
+  simFrame({
+    label: "TRANSFERT SIMULÉ",
+    focus: "[data-action=sim-back]",
+    body: `<div class="result-content"><span class="result-icon transfer-result">⇢</span><h2 id="sim-title">${service ? escapeHtml(service.label) : "Option agent"}</h2><p>Dans un déploiement réel, cet appel serait dirigé vers <strong>${service ? escapeHtml(service.destination) : "un agent"}</strong>.</p>${service ? assignedAudioPlayer(service.key, `Écouter l’annonce de l’option ${service.key}`) : ""}<div class="sim-callout">Aucun poste ou numéro téléphonique n’est configuré. Le transfert n’a pas lieu.</div><button class="button button-primary" data-action="sim-back">Retour au menu</button></div>`,
+    footer: `<span>◖ &nbsp;Résultat enregistré sans donnée d’appelant</span><button class="text-button hangup-button" data-action="sim-close">Terminer</button>`,
+  });
+}
+
+function showCallbackForm(key) {
+  simulator.screen = "callback";
+  simulator.callbackKey = key;
+  simFrame({
+    label: `OPTION ${escapeHtml(key)} · DEMANDE DE RAPPEL`,
+    focus: "#callback-phone",
+    body: `<div class="result-content callback-form-content"><span class="result-icon callback-result">↗</span><h2 id="sim-title">Être rappelé</h2><p>Seules les informations nécessaires au rappel sont demandées. N’indiquez aucun détail sensible.</p>${assignedAudioPlayer(key, `Écouter l’annonce de l’option ${key}`)}<form id="callback-form" class="form-stack"><label>Numéro de téléphone<input id="callback-phone" name="phone" type="tel" autocomplete="tel" inputmode="tel" placeholder="70 12 34 56" required aria-describedby="callback-phone-error"><span id="callback-phone-error" class="field-error" aria-live="polite"></span></label><label>Motif général<select name="reason" required><option value="information">Demande d’information</option><option value="rendez-vous">Rendez-vous</option><option value="autre">Autre demande</option></select></label><p class="consent-note">En demandant ce rappel, vous acceptez que ce numéro soit utilisé uniquement pour vous recontacter au sujet de cette demande.</p><button class="button button-primary" type="submit">Confirmer ma demande</button></form><button class="text-button back-menu" data-action="sim-back">← Retour</button></div>`,
+    footer: `<span>◖ &nbsp;Le numéro ne sera pas ajouté aux rapports</span><button class="text-button hangup-button" data-action="sim-close">Annuler</button>`,
+  });
+}
+
+function handleInvalidKey() {
+  simulator.invalid += 1;
+  if (simulator.invalid >= 2) {
+    simulator.invalid = 0;
+    simulator.pendingOutcome = { option: "invalide", outcome: "transfert_simule" };
+    simulator.screen = "invalid";
+    simFrame({
+      label: "AUCUNE OPTION SÉLECTIONNÉE",
+      focus: "[data-action=sim-back]",
+      body: `<div class="result-content"><span class="result-icon transfer-result">⇢</span><h2 id="sim-title">Besoin d’aide ?</h2><p>Après deux erreurs, l’appel serait proposé à un agent dans un déploiement réel.</p><div class="sim-callout">Transfert humain simulé · aucun appel réel n’est effectué.</div><button class="button button-primary" data-action="sim-back">Retour au menu</button></div>`,
+      footer: `<span>◖ &nbsp;Aucun appelant n’est enregistré</span><button class="text-button hangup-button" data-action="sim-close">Terminer</button>`,
+    });
   } else {
-    simulator.invalid += 1;
-    if (simulator.invalid >= 2) {
-      simulator.pendingOutcome = { option: "invalide", outcome: "transfert_simule" };
-      simulator.screen = "invalid";
-      overlayRoot.innerHTML = `<div class="modal-backdrop" data-action="sim-close"><section class="sim-modal result-modal" role="dialog" aria-modal="true" aria-labelledby="sim-title" onclick="event.stopPropagation()"><div class="sim-header"><div><span class="sim-live-dot"></span><span>AUCUNE OPTION SÉLECTIONNÉE</span></div><button class="modal-close" data-action="sim-close" aria-label="Fermer">×</button></div><div class="result-content"><span class="result-icon transfer-result">⇢</span><h2 id="sim-title">Besoin d’aide ?</h2><p>Après deux erreurs, l’appel serait proposé à un agent dans un déploiement réel.</p><div class="sim-callout">Transfert humain simulé · aucun appel réel n’est effectué.</div><button class="button button-primary" data-action="sim-back">Retour au menu</button></div><div class="sim-footer"><span>◖ &nbsp;Aucun appelant n’est enregistré</span><button class="text-button hangup-button" data-action="sim-close">Terminer</button></div></section></div>`;
-    } else {
-      overlayRoot.querySelector(".sim-prompt").textContent = "Option non reconnue. Vous pouvez réessayer ou choisir 0 pour un agent.";
-      overlayRoot.querySelector(".sim-prompt").classList.add("error-text");
-    }
+    const prompt = overlayRoot.querySelector(".sim-prompt");
+    prompt.textContent = "Option non reconnue. Vous pouvez réessayer ou choisir 0 pour un agent.";
+    prompt.classList.add("error-text");
   }
 }
 
 function finishSimulation(message) {
   simulator.screen = "done";
-  overlayRoot.innerHTML = `<div class="modal-backdrop" data-action="sim-close"><section class="sim-modal result-modal" role="dialog" aria-modal="true" aria-labelledby="sim-title" onclick="event.stopPropagation()"><div class="sim-header"><div><span class="sim-live-dot"></span><span>DEMANDE ENREGISTRÉE</span></div><button class="modal-close" data-action="sim-close" aria-label="Fermer">×</button></div><div class="result-content"><span class="result-icon info-result">✓</span><h2 id="sim-title">Merci</h2><p>${escapeHtml(message)}</p><div class="sim-callout">Aucun agent ne sera averti par cette démonstration.</div><button class="button button-primary" data-action="sim-close">Terminer</button></div><div class="sim-footer"><span>◖ &nbsp;Numéro stocké localement</span><span>Fin du test</span></div></section></div>`;
+  simFrame({
+    label: "DEMANDE ENREGISTRÉE",
+    body: `<div class="result-content"><span class="result-icon info-result">✓</span><h2 id="sim-title">Merci</h2><p>${escapeHtml(message)}</p><div class="sim-callout">Aucun agent ne sera averti par cette démonstration.</div><button class="button button-primary" data-action="sim-close">Terminer</button></div>`,
+    footer: `<span>◖ &nbsp;Numéro stocké localement</span><span>Fin du test</span>`,
+  });
 }
 
 function closeSimulator(recordAbandon) {
@@ -564,6 +742,7 @@ function closeSimulator(recordAbandon) {
   simulator = null;
   overlayRoot.innerHTML = "";
   render();
+  hideOverlay();
 }
 
 function recordSimulatorOutcome(outcome) {
@@ -575,31 +754,27 @@ function recordSimulatorOutcome(outcome) {
 }
 
 function confirmClearData() {
-  overlayRoot.innerHTML = `<div class="modal-backdrop"><section class="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title"><button class="modal-close" data-action="cancel-clear" aria-label="Fermer">×</button><span class="result-icon danger-result">!</span><h2 id="confirm-title">Effacer toutes les données ?</h2><p>Les simulations, rappels, profils, associations et fichiers audio de ce navigateur seront supprimés définitivement.</p><div class="confirm-actions"><button class="button button-secondary" data-action="cancel-clear">Annuler</button><button class="button button-danger" data-action="confirm-clear">Effacer les données</button></div></section></div>`;
-  overlayRoot.querySelector('[data-action="confirm-clear"]').addEventListener("click", async () => {
-    try {
-      await clearAudioFiles();
-      localStorage.removeItem(STORAGE_KEY);
-      state = createInitialState();
-      audioBlobs.clear();
-      audioFilesReady = true;
-      overlayRoot.innerHTML = "";
-      render();
-      showToast("Données et fichiers audio de démonstration effacés.");
-    } catch (error) {
-      showToast(error.message, "error");
-    }
-  }, { once: true });
-  overlayRoot.querySelectorAll('[data-action="cancel-clear"]').forEach((button) => {
-    button.addEventListener("click", () => { overlayRoot.innerHTML = ""; }, { once: true });
-  });
+  showOverlay(`<div class="modal-backdrop" data-action="cancel-clear"><section class="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="confirm-title"><button class="modal-close" data-action="cancel-clear" aria-label="Fermer">×</button><span class="result-icon danger-result">!</span><h2 id="confirm-title">Effacer toutes les données ?</h2><p>Les simulations, rappels, profils, associations et fichiers audio de ce navigateur seront supprimés définitivement.</p><div class="confirm-actions"><button class="button button-secondary" data-action="cancel-clear">Annuler</button><button class="button button-danger" data-action="confirm-clear">Effacer les données</button></div></section></div>`, ".confirm-actions .button-secondary");
+}
+
+async function clearAllData() {
+  try {
+    await clearAudioFiles();
+    localStorage.removeItem(STORAGE_KEY);
+    state = createInitialState();
+    audioBlobs.clear();
+    audioFilesReady = true;
+    overlayRoot.innerHTML = "";
+    render();
+    hideOverlay();
+    showToast("Données et fichiers audio de démonstration effacés.");
+  } catch (error) {
+    showToast(error.message, "error");
+  }
 }
 
 function showAbout() {
-  overlayRoot.innerHTML = `<div class="modal-backdrop" data-action="dismiss-about"><section class="confirm-modal about-modal" role="dialog" aria-modal="true" aria-labelledby="about-title"><button class="modal-close" data-action="dismiss-about" aria-label="Fermer">×</button><span class="brand-mark about-mark">s</span><h2 id="about-title">SVI Mali · démonstration</h2><p>Prototype d’accueil vocal interactif pour administrations maliennes : menu DTMF, orientation, profils d’extensions, annonces audio locales, demandes de rappel minimales et indicateurs agrégés.</p><ul><li>Pas de trunk ou d’opérateur téléphonique connecté.</li><li>Pas de diagnostic médical, paiement ou collecte sensible.</li><li>Enregistrement des appels désactivé; annonces audio statiques conservées localement.</li><li>Profils téléphoniques descriptifs, sans provisionnement d’appareil ou de PBX.</li></ul><button class="button button-primary" data-action="dismiss-about">Compris</button></section></div>`;
-  overlayRoot.querySelectorAll('[data-action="dismiss-about"]').forEach((button) => {
-    button.addEventListener("click", () => { overlayRoot.innerHTML = ""; });
-  });
+  showOverlay(`<div class="modal-backdrop" data-action="dismiss-about"><section class="confirm-modal about-modal" role="dialog" aria-modal="true" aria-labelledby="about-title"><button class="modal-close" data-action="dismiss-about" aria-label="Fermer">×</button><span class="brand-mark about-mark">s</span><h2 id="about-title">SVI Mali · démonstration</h2><p>Prototype d’accueil vocal interactif pour administrations maliennes : menu DTMF, orientation, profils d’extensions, annonces audio locales, demandes de rappel minimales et indicateurs agrégés.</p><ul><li>Pas de trunk ou d’opérateur téléphonique connecté.</li><li>Pas de diagnostic médical, paiement ou collecte sensible.</li><li>Enregistrement des appels désactivé; annonces audio statiques conservées localement.</li><li>Profils téléphoniques descriptifs, sans provisionnement d’appareil ou de PBX.</li></ul><button class="button button-primary" data-action="dismiss-about">Compris</button></section></div>`, ".about-modal .button-primary");
 }
 
 function showToast(message, type = "success") {
@@ -620,9 +795,13 @@ function showToast(message, type = "success") {
 async function restoreAudioFiles() {
   try {
     const records = await Promise.all(state.audioAssets.map((asset) => getAudioFile(asset.id)));
-    records.forEach((record) => {
-      if (record?.blob instanceof Blob) audioBlobs.set(record.id, record.blob);
+    records.forEach((record, index) => {
+      if (!(record?.blob instanceof Blob)) return;
+      const { mimeType } = state.audioAssets[index];
+      // Les fichiers enregistrés avant ce correctif peuvent avoir conservé un type non audio : on le force.
+      audioBlobs.set(record.id, record.blob.type === mimeType ? record.blob : new Blob([record.blob], { type: mimeType }));
     });
+    await removeOrphanAudioFiles();
   } catch (error) {
     console.error("Impossible de restaurer les fichiers audio locaux.", error);
     showToast(error.message, "error");
@@ -632,19 +811,39 @@ async function restoreAudioFiles() {
   }
 }
 
+/**
+ * Supprime de IndexedDB les fichiers qui ne figurent plus dans la configuration.
+ * Ne s’exécute que si la configuration a bien été relue depuis le navigateur, pour ne jamais
+ * effacer la bibliothèque après un échec de lecture.
+ */
+async function removeOrphanAudioFiles() {
+  if (!stateLoadedFromStorage || uploadInProgress) return;
+  const known = new Set(state.audioAssets.map((asset) => asset.id));
+  const orphanIds = (await listAudioFileIds()).filter((id) => !known.has(id));
+  for (const id of orphanIds) {
+    if (uploadInProgress) return;
+    await deleteAudioFile(id);
+  }
+  if (orphanIds.length) console.info(`${orphanIds.length} fichier(s) audio orphelin(s) supprimé(s).`);
+}
+
 async function uploadAudioFile(formElement) {
+  if (uploadInProgress) return;
   const file = new FormData(formElement).get("audioFile");
   if (!(file instanceof File) || !file.size) {
     showToast("Choisissez un fichier audio avant de téléverser.", "error");
     return;
   }
-  if (state.audioAssets.length >= 100) {
+  if (state.audioAssets.length >= MAX_AUDIO_FILES) {
     showToast("La bibliothèque est limitée à 100 fichiers audio.", "error");
     return;
   }
-  let mimeType;
+  const submitButton = formElement.querySelector("[type=submit]");
+  uploadInProgress = true;
+  if (submitButton) submitButton.disabled = true;
   try {
-    mimeType = validateAudioFile(file);
+    const header = new Uint8Array(await file.slice(0, 16).arrayBuffer());
+    const mimeType = validateAudioFile(file, header);
     const asset = await saveAudioFile(file, mimeType);
     try {
       addAudioAsset(state, asset);
@@ -657,14 +856,18 @@ async function uploadAudioFile(formElement) {
       await deleteAudioFile(asset.id);
       return;
     }
-    audioBlobs.set(asset.id, file);
+    audioBlobs.set(asset.id, asset.blob);
     audioFilesReady = true;
     formElement.reset();
     render();
     showToast("Message audio téléversé dans ce navigateur.");
   } catch (error) {
-    console.error("Impossible de téléverser le fichier audio.", error);
+    // Les refus de validation (TypeError) sont attendus : seuls les incidents techniques sont journalisés.
+    if (!(error instanceof TypeError)) console.error("Impossible de téléverser le fichier audio.", error);
     showToast(error.message, "error");
+  } finally {
+    uploadInProgress = false;
+    if (submitButton?.isConnected) submitButton.disabled = false;
   }
 }
 

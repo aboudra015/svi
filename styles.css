@@ -148,6 +148,8 @@ textarea { resize: vertical; line-height: 1.5; }
 .agent-key { border-color: #f1e7d4; color: #a27b39; background: #fbf6eb; }
 .service-fields { width: 100%; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .service-fields input { padding: 8px 9px; font-size: 9px; }
+.service-fields select { padding: 8px 9px; font-size: 9px; }
+.service-fields label:nth-child(3) { grid-column: 1 / -1; }
 .service-fixed { display: flex; flex: 1; flex-direction: column; gap: 3px; }
 .service-fixed strong { color: #526158; font-size: 9px; }
 .service-fixed small { color: #99a39d; font-size: 8px; }

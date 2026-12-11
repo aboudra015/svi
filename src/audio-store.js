@@ -1,10 +1,20 @@
 const DATABASE_NAME = "svi-mali-audio-v1";
 const STORE_NAME = "audio-files";
 
-export async function saveAudioFile(file, mimeType = file.type) {
+let databasePromise = null;
+
+/**
+ * Enregistre un fichier audio. Le contenu est réenregistré sous le type MIME validé
+ * (`mimeType`) : le type déclaré par le fichier d’origine (par ex. text/html pour un
+ * fichier renommé) n’est jamais conservé, ce qui empêche l’ouverture du blob comme page web.
+ */
+export async function saveAudioFile(file, mimeType) {
+  if (typeof mimeType !== "string" || !mimeType.startsWith("audio/")) {
+    throw new TypeError("Type audio validé manquant.");
+  }
   const record = {
     id: createId(),
-    blob: file,
+    blob: new Blob([file], { type: mimeType }),
     fileName: file.name,
     mimeType,
     size: file.size,
@@ -12,6 +22,7 @@ export async function saveAudioFile(file, mimeType = file.type) {
   };
   await withStore("readwrite", (store) => store.put(record));
   return {
+    blob: record.blob,
     id: record.id,
     fileName: record.fileName,
     mimeType: record.mimeType,
@@ -22,6 +33,10 @@ export async function saveAudioFile(file, mimeType = file.type) {
 
 export function getAudioFile(id) {
   return withStore("readonly", (store) => store.get(id));
+}
+
+export function listAudioFileIds() {
+  return withStore("readonly", (store) => store.getAllKeys());
 }
 
 export function deleteAudioFile(id) {
@@ -48,15 +63,33 @@ function withStore(mode, action) {
   }));
 }
 
+/** Une seule connexion est ouverte puis réutilisée, au lieu d’une connexion par opération. */
 function openDatabase() {
-  return new Promise((resolve, reject) => {
+  if (databasePromise) return databasePromise;
+  databasePromise = new Promise((resolve, reject) => {
     const request = indexedDB.open(DATABASE_NAME, 1);
     request.onupgradeneeded = () => {
       request.result.createObjectStore(STORE_NAME, { keyPath: "id" });
     };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error ?? new Error("Impossible d’ouvrir la bibliothèque audio locale."));
+    request.onsuccess = () => {
+      const database = request.result;
+      database.onversionchange = () => {
+        database.close();
+        databasePromise = null;
+      };
+      database.onclose = () => { databasePromise = null; };
+      resolve(database);
+    };
+    request.onblocked = () => {
+      databasePromise = null;
+      reject(new Error("La bibliothèque audio est bloquée par un autre onglet. Fermez-le puis réessayez."));
+    };
+    request.onerror = () => {
+      databasePromise = null;
+      reject(request.error ?? new Error("Impossible d’ouvrir la bibliothèque audio locale."));
+    };
   });
+  return databasePromise;
 }
 
 function createId() {
