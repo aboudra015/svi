@@ -1,26 +1,44 @@
 import {
-  AUDIO_PROMPT_KEYS,
-  DEFAULT_CONFIG,
+  CHILD_ACTIONS,
+  LANGUAGES,
   MAX_AUDIO_FILES,
+  MAX_IMPORT_BYTES,
+  MENU_KEYS,
+  MENU_TIMEOUT_RANGE,
+  SERVICE_ACTIONS,
   STORAGE_KEY,
   addAudioAsset,
   addCallback,
   addEndpoint,
+  addHoliday,
   assignAudioPrompt,
+  assignLanguageMenuPrompt,
+  buildCallsCsv,
   buildConfigurationExport,
   buildEndpointExport,
   createInitialState,
+  defaultHolidays,
+  findOption,
+  getHeatmap,
   getMetrics,
-  isOpenAt,
+  importConfiguration,
+  languageLabel,
+  menuOptions,
   normalizeState,
+  openingStatus,
   outcomeForAction,
+  promptAssetId,
+  promptSlots,
   purgeExpired,
   removeAudioAsset,
   removeEndpoint,
+  removeHoliday,
   recordCall,
-  updateEndpoint,
   updateCallbackStatus,
+  updateEndpoint,
   updateFlowConfig,
+  updateLanguages,
+  updateMenuTimeout,
   updateOpeningHours,
   validateAudioFile,
   validatePbxHost,
@@ -33,11 +51,16 @@ import {
   listAudioFileIds,
   saveAudioFile,
 } from "./audio-store.js";
+import { describeHolidayDate } from "./holidays.js";
+import { FLOW_TEMPLATES, applyTemplate } from "./templates.js";
+import { buildAsteriskDraft } from "./asterisk.js";
+import { speak, spokenTime, stopSpeaking } from "./speech.js";
 
 const ACTION_LABELS = {
   information: "Diffuser une information",
   transfert: "Transférer (simulé)",
   rappel: "Proposer un rappel",
+  sousmenu: "Ouvrir un sous-menu",
 };
 const FOCUSABLE = "button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), audio[controls], [tabindex]:not([tabindex='-1'])";
 
@@ -67,6 +90,10 @@ let audioFilesReady = false;
 let uploadInProgress = false;
 let overlayReturnFocus = null;
 let overlayReturnSelector = null;
+let audioLanguage = "fr";
+let reportDays = 7;
+let simVoice = true;
+let pendingImport = null;
 let toastTimer;
 
 document.querySelector("#current-year").textContent = new Date().getFullYear();
@@ -169,25 +196,27 @@ function renderEndpoints() {
         <form id="pbx-form" class="form-stack"><label>Serveur ou domaine PBX<input name="pbxHost" maxlength="253" placeholder="pbx.exemple.mali" value="${escapeAttr(state.config.pbxHost)}"><span class="field-hint">Nom d’hôte uniquement, sans protocole ni secret. Laisser vide si le PBX n’est pas encore attribué.</span></label><div class="endpoint-form-row"><label>Port SIP<input name="sipPort" type="number" min="1" max="65535" required value="${state.config.sipPort}"></label><label>Transport<select name="sipTransport"><option value="udp" ${state.config.sipTransport === "udp" ? "selected" : ""}>UDP</option><option value="tcp" ${state.config.sipTransport === "tcp" ? "selected" : ""}>TCP</option><option value="tls" ${state.config.sipTransport === "tls" ? "selected" : ""}>TLS · si pris en charge</option></select></label></div><div class="endpoint-form-actions"><span></span><button class="button button-secondary" type="submit">Enregistrer le profil</button></div></form>
       </section>
     </div>
+    <section class="panel asterisk-panel"><div class="panel-heading"><div><h2>Brouillon de configuration Asterisk</h2><p>Généré à partir du menu, des horaires, des jours fériés, des langues et des extensions. Sans aucun mot de passe.</p></div><span class="subtle-badge">À relire par un intégrateur</span></div><div class="asterisk-actions"><button class="button button-secondary" data-action="export-asterisk" data-id="extensions">↓ extensions.conf</button><button class="button button-secondary" data-action="export-asterisk" data-id="pjsip">↓ pjsip.conf</button><p class="field-hint">Les destinations dont le texte correspond au nom ou au numéro d’une extension sont reliées à ce poste; les autres restent à définir (A_DEFINIR). Le fichier liste aussi l’emplacement de chaque annonce audio, par langue.</p></div></section>
     <section class="panel endpoint-list-panel"><div class="panel-heading"><div><h2>Extensions configurées <span class="count-chip">${endpoints.length}</span></h2><p>Les profils restent sur cet appareil; les états en ligne ne sont pas mesurés.</p></div></div>${endpoints.length ? `<div class="table-scroll"><table><thead><tr><th>Extension</th><th>Poste</th><th>Terminal</th><th>Raccordement</th><th>État</th><th>Actions</th></tr></thead><tbody>${endpoints.map((endpoint) => `<tr><td class="phone-cell">${escapeHtml(endpoint.extension)}</td><td>${escapeHtml(endpoint.label)}</td><td><span class="endpoint-type ${endpoint.type}">${endpoint.type === "softphone" ? "Softphone SIP" : "Téléphone analogique"}</span></td><td>${endpoint.type === "softphone" ? escapeHtml(state.config.pbxHost || "Serveur PBX à définir") : `${escapeHtml(endpoint.gateway)} · ${escapeHtml(endpoint.port)} (FXS)`}</td><td><span class="callback-status pending">Non provisionné</span></td><td class="table-actions"><button class="small-action" data-action="export-endpoint" data-id="${escapeAttr(endpoint.id)}">Exporter</button><button class="small-action" data-action="edit-endpoint" data-id="${escapeAttr(endpoint.id)}">Modifier</button><button class="delete-action" data-action="delete-endpoint" data-id="${escapeAttr(endpoint.id)}" aria-label="Supprimer l’extension ${escapeAttr(endpoint.extension)}">×</button></td></tr>`).join("")}</tbody></table></div>` : emptyState("Aucune extension", "Ajoutez un profil de softphone ou décrivez un poste analogique raccordé à une passerelle FXS.")}</section>`;
 }
 
 function renderAudioLibrary() {
-  const prompts = [
-    ["greeting", "Accueil principal", "Message d’accueil et instructions du menu"],
-    ["1", "Option 1 · Informations", "Annonce associée au premier choix"],
-    ["2", "Option 2 · Services", "Annonce associée au deuxième choix"],
-    ["3", "Option 3 · Demande de rappel", "Consigne générale de rappel, sans détail sensible"],
-    ["closed", "Fermeture / hors horaires", "Annonce à valider par le responsable métier"],
-  ];
-  const assignmentId = (key) => state.config.audioPrompts[key] ?? "";
+  if (!state.config.languages.includes(audioLanguage)) audioLanguage = "fr";
+  const slots = promptSlots(state.config);
+  const multiLanguage = state.config.languages.length > 1;
+  const assetOptions = (selectedId) => `<option value="">Aucun fichier audio</option>${state.audioAssets.map((asset) => `<option value="${escapeAttr(asset.id)}" ${selectedId === asset.id ? "selected" : ""}>${escapeHtml(asset.fileName)}</option>`).join("")}`;
+  const languageMenuRow = multiLanguage && audioLanguage === "fr"
+    ? `<div class="audio-assignment"><span><strong>Choix de la langue</strong><small>Annonce commune : « Pour le français, tapez 1… »</small>${audioPlayerFor(state.config.languageMenuPrompt, "Écouter le choix de la langue")}</span><label class="sr-only" for="audio-prompt-language-menu">Fichier pour le choix de la langue</label><select id="audio-prompt-language-menu" name="__language-menu">${assetOptions(state.config.languageMenuPrompt)}</select></div>`
+    : "";
   return `
-    <section class="page-heading"><div><p class="eyebrow">BIBLIOTHÈQUE DE MESSAGES</p><h1>Messages audio</h1><p class="muted">Téléversez, écoutez et associez vos propres annonces aux étapes du menu vocal.</p></div><button class="button button-secondary" data-action="export-config">↓ Exporter les paramètres</button></section>
-    <div class="notice notice-demo"><span class="notice-icon">i</span><div><strong>Fichiers audio locaux et explicites</strong><p>Les messages sont enregistrés dans le stockage local de ce navigateur, jamais dans le dépôt GitHub. Importez uniquement des annonces approuvées et non sensibles. Les enregistrements des appelants restent désactivés et cette application ne capture pas d’appels.</p></div></div>
-    <div class="audio-layout"><section class="panel audio-upload-panel"><div class="panel-heading"><div><h2>Ajouter un message</h2><p>WAV, MP3, OGG, AAC, M4A ou WebM · 10 Mo max.</p></div><span class="settings-icon">♫</span></div><form id="audio-upload-form" class="audio-upload-form"><label class="upload-dropzone"><span class="upload-icon">↑</span><strong>Choisir un fichier audio</strong><small>La lecture est disponible avant l’export des paramètres.</small><input type="file" name="audioFile" accept="audio/*,.wav,.mp3,.ogg,.oga,.aac,.m4a,.webm,.weba" required></label><button class="button button-primary" type="submit">Téléverser le message</button><p class="field-hint">Limite : 100 fichiers. Les formats et la durée doivent être vérifiés avant tout déploiement sur un PBX.</p></form></section>
-      <section class="panel audio-assign-panel"><div class="panel-heading"><div><h2>Associer aux annonces</h2><p>Choisissez un fichier ou laissez l’annonce sans audio.</p></div></div><form id="audio-assign-form" class="audio-assignment-list">${prompts.map(([key, label, description]) => `<div class="audio-assignment"><span><strong>${escapeHtml(label)}</strong><small>${escapeHtml(description)}</small>${assignedAudioPlayer(key, `Écouter · ${label}`)}</span><label class="sr-only" for="audio-prompt-${key}">Fichier pour ${escapeHtml(label)}</label><select id="audio-prompt-${key}" name="${key}"><option value="">Aucun fichier audio</option>${state.audioAssets.map((asset) => `<option value="${escapeAttr(asset.id)}" ${assignmentId(key) === asset.id ? "selected" : ""}>${escapeHtml(asset.fileName)}</option>`).join("")}</select></div>`).join("")}<div class="endpoint-form-actions"><span></span><button class="button button-primary" type="submit">Enregistrer les associations</button></div></form></section></div>
+    <section class="page-heading"><div><p class="eyebrow">BIBLIOTHÈQUE DE MESSAGES</p><h1>Messages audio</h1><p class="muted">Téléversez, écoutez et associez vos propres annonces aux étapes du menu vocal, langue par langue.</p></div><button class="button button-secondary" data-action="export-config">↓ Exporter les paramètres</button></section>
+    <div class="notice notice-demo"><span class="notice-icon">i</span><div><strong>Fichiers audio locaux et explicites</strong><p>Les messages sont enregistrés dans le stockage local de ce navigateur, jamais dans le dépôt GitHub. Importez uniquement des annonces approuvées et non sensibles. Sans fichier, le simulateur lit le texte en français avec la voix du navigateur; les langues nationales nécessitent des enregistrements validés par des locuteurs natifs.</p></div></div>
+    <div class="audio-layout"><section class="panel audio-upload-panel"><div class="panel-heading"><div><h2>Ajouter un message</h2><p>WAV, MP3, OGG, AAC, M4A ou WebM · 10 Mo max.</p></div><span class="settings-icon">♫</span></div><form id="audio-upload-form" class="audio-upload-form"><label class="upload-dropzone"><span class="upload-icon">↑</span><strong>Choisir un fichier audio</strong><small>Le contenu réel du fichier est vérifié avant l’enregistrement.</small><input type="file" name="audioFile" accept="audio/*,.wav,.mp3,.ogg,.oga,.aac,.m4a,.webm,.weba" required></label><button class="button button-primary" type="submit">Téléverser le message</button><p class="field-hint">Limite : 100 fichiers. Les formats et la durée doivent être vérifiés avant tout déploiement sur un PBX.</p></form></section>
+      <section class="panel audio-assign-panel"><div class="panel-heading"><div><h2>Associer aux annonces</h2><p>${multiLanguage ? "Choisissez la langue, puis un fichier pour chaque annonce." : "Choisissez un fichier ou laissez l’annonce sans audio."}</p></div></div>
+        ${multiLanguage ? `<div class="language-tabs" role="tablist" aria-label="Langue des annonces">${state.config.languages.map((code) => `<button type="button" role="tab" class="language-tab ${code === audioLanguage ? "active" : ""}" aria-selected="${code === audioLanguage}" data-action="audio-language" data-id="${code}">${escapeHtml(languageLabel(code))}</button>`).join("")}</div>` : ""}
+        <form id="audio-assign-form" class="audio-assignment-list">${languageMenuRow}${slots.map(({ slot, label, hint }) => `<div class="audio-assignment"><span><strong>${escapeHtml(label)}</strong><small>${escapeHtml(hint)}</small>${audioPlayerFor(promptAssetId(state.config, audioLanguage, slot), `Écouter · ${label}`)}</span><label class="sr-only" for="audio-prompt-${slot}">Fichier pour ${escapeHtml(label)}</label><select id="audio-prompt-${slot}" name="${slot}">${assetOptions(promptAssetId(state.config, audioLanguage, slot))}</select></div>`).join("")}<div class="endpoint-form-actions"><span class="field-hint">${multiLanguage ? `Langue : ${escapeHtml(languageLabel(audioLanguage))}` : ""}</span><button class="button button-primary" type="submit">Enregistrer les associations</button></div></form></section></div>
     <section class="panel audio-library-panel"><div class="panel-heading"><div><h2>Fichiers audio <span class="count-chip">${state.audioAssets.length}</span></h2><p>Stockés uniquement dans ce navigateur · absents de l’export JSON.</p></div></div>${state.audioAssets.length ? `<div class="audio-assets-list">${state.audioAssets.map((asset) => `<article class="audio-asset-row"><span class="audio-asset-icon">♫</span><div class="audio-asset-info"><strong>${escapeHtml(asset.fileName)}</strong><small>${escapeHtml(asset.mimeType)} · ${formatBytes(asset.size)} · ajouté le ${formatDate(asset.uploadedAt)}</small></div>${audioBlobs.has(asset.id) ? `<audio controls preload="none" src="${createAudioObjectUrl(asset.id)}" aria-label="Écouter ${escapeAttr(asset.fileName)}"></audio><a class="audio-download" href="${createAudioObjectUrl(asset.id)}" download="${escapeAttr(asset.fileName)}">Télécharger</a>` : `<span class="audio-missing">Fichier local absent</span>`}<button class="delete-action" data-action="delete-audio" data-id="${escapeAttr(asset.id)}" aria-label="Supprimer le fichier audio ${escapeAttr(asset.fileName)}">×</button></article>`).join("")}</div>` : emptyState("Aucun fichier audio", "Téléversez une annonce approuvée pour l’écouter et l’associer au menu.")}</section>
-    <div class="notice notice-warn"><span class="notice-icon">!</span><div><strong>Le SaaS ne diffuse pas ces fichiers dans des appels</strong><p>L’export contient les noms et associations de fichiers, pas leur contenu audio. Le transfert vers le PBX, le codage, la langue, le niveau sonore et la recette téléphonique doivent être traités et testés séparément sur l’infrastructure réelle.</p></div></div>`;
+    <div class="notice notice-warn"><span class="notice-icon">!</span><div><strong>Le SaaS ne diffuse pas ces fichiers dans des appels</strong><p>L’export contient les noms et associations de fichiers, pas leur contenu audio. Le brouillon Asterisk (page Extensions &amp; postes) indique où installer chaque fichier sur le PBX; le codage, le niveau sonore et la recette téléphonique restent à traiter sur l’infrastructure réelle.</p></div></div>`;
 }
 
 function renderArchitecture() {
@@ -287,19 +316,31 @@ function renderHome() {
 }
 
 function renderFlow() {
+  const actionOptions = (actions, selected) => actions.map((value) => `<option value="${value}" ${selected === value ? "selected" : ""}>${ACTION_LABELS[value]}</option>`).join("");
+  const messageField = (name, option, visible) => `<label class="message-field ${visible ? "" : "hidden"}">Message d’information <small>(facultatif)</small><textarea name="${name}" maxlength="240" rows="2" placeholder="Sans message, les horaires d’ouverture sont annoncés.">${escapeHtml(option?.message ?? "")}</textarea></label>`;
+  const childEditor = (service, childKey) => {
+    const child = service.children?.find((item) => item.key === childKey);
+    const prefix = `child-${service.key}-${childKey}`;
+    return `<div class="child-editor"><span class="keycap child-key">${service.key}.${childKey}</span><div class="option-body"><div class="service-fields"><label>Libellé<input name="${prefix}-label" maxlength="48" value="${escapeAttr(child?.label ?? "")}" placeholder="Laisser vide si inutilisé"></label><label>Destination<input name="${prefix}-destination" maxlength="48" value="${escapeAttr(child?.destination ?? "")}"></label><label>Action à l’appui<select name="${prefix}-action" data-option-action="child">${actionOptions(CHILD_ACTIONS, child?.action ?? "information")}</select></label></div>${messageField(`${prefix}-message`, child, (child?.action ?? "information") === "information")}</div></div>`;
+  };
+  const serviceEditor = (service) => `<div class="service-row service-editor"><span class="keycap">${service.key}</span><div class="option-body"><div class="service-fields"><label>Libellé<input name="label-${service.key}" required maxlength="48" value="${escapeAttr(service.label)}"></label><label>Destination de démonstration<input name="destination-${service.key}" required maxlength="48" value="${escapeAttr(service.destination)}"></label><label>Action à l’appui<select name="action-${service.key}" data-option-action="service">${actionOptions(SERVICE_ACTIONS, service.action)}</select></label></div>${messageField(`message-${service.key}`, service, service.action === "information")}<div class="children-editor ${service.action === "sousmenu" ? "" : "hidden"}"><p class="field-hint">Choix du sous-menu : laissez un choix vide pour ne pas l’utiliser. Dans le sous-menu, # ramène au menu principal et * répète l’annonce.</p>${MENU_KEYS.map((childKey) => childEditor(service, childKey)).join("")}</div></div></div>`;
   return `
-    <section class="page-heading"><div><p class="eyebrow">CONCEPTION DU PARCOURS</p><h1>Un accueil simple, un agent toujours accessible</h1><p class="muted">Configurez le message d’accueil et les destinations de démonstration.</p></div><button class="button button-primary" data-action="start-simulation">▷ Lancer une simulation</button></section>
+    <section class="page-heading"><div><p class="eyebrow">CONCEPTION DU PARCOURS</p><h1>Un accueil simple, un agent toujours accessible</h1><p class="muted">Partez d’un modèle ou configurez le menu, ses sous-menus et les langues proposées.</p></div><button class="button button-primary" data-action="start-simulation">▷ Lancer une simulation</button></section>
     <div class="notice notice-warn"><span class="notice-icon">!</span><div><strong>Routage fictif</strong><p>Les transferts affichent une confirmation de test seulement. Aucun numéro, trunk SIP ou agent téléphonique n’est configuré.</p></div></div>
+    <section class="panel template-panel"><div class="panel-heading"><div><h2>Modèles de parcours</h2><p>Un clic charge un parcours type (organisation, accueil, horaires, menu). Les langues, jours fériés, extensions et fichiers audio sont conservés. Textes à faire valider par l’administration.</p></div></div><div class="template-grid">${FLOW_TEMPLATES.map((template) => `<button type="button" class="template-card" data-action="apply-template" data-id="${template.id}"><strong>${escapeHtml(template.name)}</strong><span>${escapeHtml(template.description)}</span></button>`).join("")}</div></section>
     <div class="flow-layout">
-      <section class="panel flow-editor"><div class="panel-heading"><div><h2>Configuration du menu</h2><p>3 choix maximum et une sortie agent dédiée</p></div><span class="subtle-badge">Français</span></div>
+      <section class="panel flow-editor"><div class="panel-heading"><div><h2>Configuration du menu</h2><p>3 choix, un niveau de sous-menu au maximum, et une sortie agent dédiée</p></div><span class="subtle-badge">${state.config.languages.length > 1 ? `${state.config.languages.length} langues` : "Français"}</span></div>
         <form id="flow-form" class="form-stack">
           <label>Nom de l’organisation<input name="organization" required maxlength="80" value="${escapeAttr(state.config.organization)}"></label>
           <label>Message d’accueil<textarea name="greeting" required maxlength="240" rows="3">${escapeHtml(state.config.greeting)}</textarea><span class="field-hint">Court et clair · ${state.config.greeting.length}/240 caractères</span></label>
-          <div class="service-list">${state.config.services.map((service) => `<div class="service-row"><span class="keycap">${service.key}</span><div class="service-fields"><label>Libellé<input name="label-${service.key}" required maxlength="48" value="${escapeAttr(service.label)}"></label><label>Destination de démonstration<input name="destination-${service.key}" required maxlength="48" value="${escapeAttr(service.destination)}"></label><label>Action à l’appui<select name="action-${service.key}">${Object.entries(ACTION_LABELS).map(([value, text]) => `<option value="${value}" ${service.action === value ? "selected" : ""}>${text}</option>`).join("")}</select></label></div></div>`).join("")}<div class="service-row"><span class="keycap agent-key">0</span><div class="service-fixed"><strong>Parler à un agent</strong><small>Sortie humaine toujours affichée · transfert simulé</small></div><span class="always-on">TOUJOURS ACTIF</span></div></div>
+          <div class="service-list">${state.config.services.map(serviceEditor).join("")}<div class="service-row"><span class="keycap agent-key">0</span><div class="service-fixed"><strong>Parler à un agent</strong><small>Sortie humaine toujours affichée · transfert simulé</small></div><span class="always-on">TOUJOURS ACTIF</span></div></div>
           <div class="form-actions"><span class="field-hint">Aucun contenu sensible ou médical dans le menu.</span><button class="button button-primary" type="submit">Enregistrer le parcours</button></div>
         </form>
       </section>
-      <aside class="panel flow-side"><div class="panel-heading"><div><h2>Règles du parcours</h2><p>Garde-fous du MVP</p></div></div><ul class="check-list"><li><span>✓</span>Un seul niveau de menu</li><li><span>✓</span>Option agent disponible par 0</li><li><span>✓</span>Enregistrement des appelants désactivé</li><li><span>✓</span>Motif de rappel non sensible</li><li><span>✓</span>Pas de triage médical</li></ul><div class="mini-hours"><span class="mini-icon">◷</span><div><strong>Horaires annoncés</strong><small>${escapeHtml(state.config.openingTime)} – ${escapeHtml(state.config.closingTime)} · lundi au vendredi</small><button class="text-button" data-page-link="reglages">Modifier les horaires →</button></div></div><div class="flow-tip"><strong>Conseil</strong><p>Faites valider les messages et les destinations par le responsable métier avant toute mise en service réelle. <button type="button" class="text-button" data-page-link="audio">Gérer les messages audio →</button></p></div></aside>
+      <aside class="flow-side-stack">
+        <section class="panel flow-side"><div class="panel-heading"><div><h2>Langues proposées</h2><p>Avec plusieurs langues, l’appelant choisit d’abord sa langue.</p></div></div><form id="languages-form" class="language-list">${LANGUAGES.map((language) => `<label class="language-option"><input type="checkbox" name="languages" value="${language.code}" ${state.config.languages.includes(language.code) ? "checked" : ""} ${language.code === "fr" ? "disabled" : ""}><span>${escapeHtml(language.label)}</span></label>`).join("")}<p class="field-hint">Les annonces de chaque langue doivent être enregistrées et validées par des locuteurs natifs.</p><button class="button button-secondary" type="submit">Enregistrer les langues</button></form></section>
+        <section class="panel flow-side"><div class="panel-heading"><div><h2>Règles du parcours</h2><p>Garde-fous du MVP</p></div></div><ul class="check-list"><li><span>✓</span>Deux niveaux de menu au maximum</li><li><span>✓</span>Option agent disponible par 0</li><li><span>✓</span>* répète, # revient au menu précédent</li><li><span>✓</span>Agent proposé après 2 erreurs ou silences</li><li><span>✓</span>Enregistrement des appelants désactivé</li><li><span>✓</span>Pas de triage médical</li></ul><div class="mini-hours"><span class="mini-icon">◷</span><div><strong>Horaires annoncés</strong><small>${escapeHtml(state.config.openingTime)} – ${escapeHtml(state.config.closingTime)} · lundi au vendredi, hors jours fériés</small><button class="text-button" data-page-link="reglages">Modifier les horaires →</button></div></div><div class="flow-tip"><strong>Conseil</strong><p>Faites valider les messages et les destinations par le responsable métier avant toute mise en service réelle. <button type="button" class="text-button" data-page-link="audio">Gérer les messages audio →</button></p></div></section>
+      </aside>
     </div>`;
 }
 
@@ -314,7 +355,8 @@ function renderCallbacks() {
 }
 
 function renderReports() {
-  const metrics = getMetrics(state);
+  const metrics = getMetrics(state, new Date(), reportDays);
+  const heatmap = getHeatmap(state, new Date(), reportDays);
   const max = Math.max(1, ...metrics.daily.map((day) => day.count));
   const totalOutcomes = Math.max(1, metrics.total);
   const items = [
@@ -324,18 +366,35 @@ function renderReports() {
     ["Appel interrompu", metrics.outcomes.abandoned, "muted"],
     ["Hors horaires", metrics.outcomes.closed, "muted"],
   ];
+  const weekdays = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"];
+  const optionRows = Object.entries(metrics.byOption).sort((a, b) => b[1] - a[1]);
+  const optionLabel = (option) => {
+    if (option === "0") return "0 · Agent";
+    if (option === "invalide") return "Saisie invalide ou silence";
+    if (option === "aucune") return "Aucun choix (fermé)";
+    const found = findOption(state.config, option);
+    return `${option} · ${found ? found.label : "option supprimée"}`;
+  };
   return `
-    <section class="page-heading"><div><p class="eyebrow">MESURE DE L’ACCUEIL</p><h1>Rapports d’activité</h1><p class="muted">Indicateurs issus des simulations sur cet appareil, sans numéro d’appelant ni enregistrement.</p></div><span class="subtle-badge">Rétention : 30 jours</span></section>
-    <div class="kpi-grid report-kpis">${metricCard("Appels simulés", metrics.total, "Sur les 30 derniers jours", "◫")}${metricCard("Aujourd’hui", metrics.today, "Appels simulés", "◷")}${metricCard("Rappels demandés", metrics.outcomes.callback, "Historique conservé 30 jours", "↗")}${metricCard("Taux de transfert", `${metrics.transferRate}%`, "Sur les simulations", "⇢")}</div>
-    <div class="reports-grid"><section class="panel"><div class="panel-heading"><div><h2>Volume journalier</h2><p>Sept derniers jours · données agrégées</p></div></div>${metrics.total ? `<div class="chart report-chart">${metrics.daily.map((day) => `<div class="chart-column"><span class="chart-value">${day.count || ""}</span><div class="chart-bar-wrap"><div class="chart-bar" data-bar-height="${Math.max(3, (day.count / max) * 100)}"></div></div><span class="chart-label">${escapeHtml(day.label)}</span></div>`).join("")}</div>` : emptyState("Aucun appel simulé", "Les indicateurs apparaîtront après vos premiers tests.")}</section>
+    <section class="page-heading"><div><p class="eyebrow">MESURE DE L’ACCUEIL</p><h1>Rapports d’activité</h1><p class="muted">Indicateurs issus des simulations sur cet appareil, sans numéro d’appelant ni enregistrement.</p></div><div class="heading-actions"><label class="period-select">Période<select id="report-period">${[7, 14, 30].map((days) => `<option value="${days}" ${reportDays === days ? "selected" : ""}>${days} derniers jours</option>`).join("")}</select></label><button class="button button-secondary" data-action="export-csv" ${metrics.total ? "" : "disabled"}>↓ Exporter en CSV</button></div></section>
+    <div class="kpi-grid report-kpis">${metricCard("Appels simulés", metrics.total, `Sur les ${reportDays} derniers jours`, "◫")}${metricCard("Aujourd’hui", metrics.today, "Appels simulés", "◷")}${metricCard("Rappels demandés", metrics.outcomes.callback, `Sur ${reportDays} jours`, "↗")}${metricCard("Taux de transfert", `${metrics.transferRate}%`, "Sur la période", "⇢")}</div>
+    <div class="reports-grid"><section class="panel"><div class="panel-heading"><div><h2>Volume journalier</h2><p>${reportDays} derniers jours · données agrégées</p></div></div>${metrics.total ? `<div class="chart report-chart ${reportDays > 7 ? "chart-dense" : ""}">${metrics.daily.map((day) => `<div class="chart-column"><span class="chart-value">${day.count || ""}</span><div class="chart-bar-wrap"><div class="chart-bar" data-bar-height="${Math.max(3, (day.count / max) * 100)}"></div></div><span class="chart-label">${escapeHtml(day.label)}</span></div>`).join("")}</div>` : emptyState("Aucun appel simulé", "Les indicateurs apparaîtront après vos premiers tests.")}</section>
       <section class="panel"><div class="panel-heading"><div><h2>Issue des appels</h2><p>Répartition des sessions simulées</p></div></div><div class="outcome-list">${items.map(([label, count, color]) => `<div class="outcome-item"><span class="outcome-dot ${color}"></span><span>${label}</span><strong>${count}</strong><div class="outcome-track"><span class="${color}" data-bar-width="${(count / totalOutcomes) * 100}"></span></div></div>`).join("")}</div></section></div>
-    <div class="notice notice-neutral"><span class="notice-icon">i</span><div><strong>Ces rapports ne sont pas des statistiques de production</strong><p>Les appels réels, la disponibilité opérateur et les SLA nécessitent une intégration téléphonique et une mesure validée sur site.</p></div></div>`;
+    <div class="reports-grid"><section class="panel"><div class="panel-heading"><div><h2>Heures de pointe</h2><p>${heatmap.peak ? `Pic : ${weekdays[heatmap.peak.day]} ${heatmap.peak.hour} h (${heatmap.peak.count} appel${heatmap.peak.count > 1 ? "s" : ""})` : "Jour de la semaine × heure de l’appel"}</p></div><span class="subtle-badge">Dimensionnement des lignes</span></div>${metrics.total ? `<div class="heatmap" role="img" aria-label="Carte des appels simulés par jour de la semaine et par heure"><span></span>${Array.from({ length: 24 }, (_, hour) => `<span class="heat-hour">${hour % 3 === 0 ? hour : ""}</span>`).join("")}${heatmap.levels.map((row, day) => `<span class="heat-day">${weekdays[day]}</span>${row.map((level, hour) => `<span class="heat-cell heat-${level}" title="${weekdays[day]} ${hour} h : ${heatmap.counts[day][hour]} appel(s)"></span>`).join("")}`).join("")}</div>` : emptyState("Aucune donnée", "La carte apparaîtra après vos premières simulations.")}</section>
+      <section class="panel"><div class="panel-heading"><div><h2>Choix des appelants</h2><p>Touches choisies sur la période</p></div></div>${optionRows.length ? `<div class="table-scroll"><table><thead><tr><th>Option</th><th>Appels</th></tr></thead><tbody>${optionRows.map(([option, count]) => `<tr><td>${escapeHtml(optionLabel(option))}</td><td>${count}</td></tr>`).join("")}</tbody></table></div>` : emptyState("Aucun choix", "Lancez une simulation pour alimenter ce tableau.")}</section></div>
+    <div class="notice notice-neutral"><span class="notice-icon">i</span><div><strong>Ces rapports ne sont pas des statistiques de production</strong><p>Les appels réels, la disponibilité opérateur et les SLA nécessitent une intégration téléphonique et une mesure validée sur site. L’export CSV ne contient aucun numéro d’appelant.</p></div></div>`;
 }
 
 function renderSettings() {
+  const year = new Date().getFullYear();
   return `
-    <section class="page-heading"><div><p class="eyebrow">PRÉFÉRENCES ET PROTECTION</p><h1>Réglages</h1><p class="muted">Configuration de la démonstration et limites de traitement des données.</p></div></section>
-    <div class="settings-grid"><section class="panel settings-panel"><div class="panel-heading"><div><h2>Horaires d’ouverture</h2><p>Lundi au vendredi, pour l’annonce d’accueil</p></div><span class="settings-icon">◷</span></div><form id="hours-form" class="hours-form"><label>Ouverture<input type="time" name="openingTime" required value="${escapeAttr(state.config.openingTime)}"></label><span class="hours-dash">—</span><label>Fermeture<input type="time" name="closingTime" required value="${escapeAttr(state.config.closingTime)}"></label><button class="button button-primary" type="submit">Enregistrer</button></form></section>
+    <section class="page-heading"><div><p class="eyebrow">PRÉFÉRENCES ET PROTECTION</p><h1>Réglages</h1><p class="muted">Horaires, jours fériés, délais, import de configuration et limites de traitement des données.</p></div></section>
+    <div class="settings-grid"><section class="panel settings-panel"><div class="panel-heading"><div><h2>Horaires d’ouverture</h2><p>Lundi au vendredi, hors jours fériés</p></div><span class="settings-icon">◷</span></div><form id="hours-form" class="hours-form"><label>Ouverture<input type="time" name="openingTime" required value="${escapeAttr(state.config.openingTime)}"></label><span class="hours-dash">—</span><label>Fermeture<input type="time" name="closingTime" required value="${escapeAttr(state.config.closingTime)}"></label><button class="button button-primary" type="submit">Enregistrer</button></form></section>
+      <section class="panel settings-panel"><div class="panel-heading"><div><h2>Délai sans saisie</h2><p>Temps laissé à l’appelant pour taper un choix</p></div><span class="settings-icon">⌛</span></div><form id="timeout-form" class="hours-form"><label>Secondes<input type="number" name="menuTimeoutSeconds" min="${MENU_TIMEOUT_RANGE.min}" max="${MENU_TIMEOUT_RANGE.max}" required value="${state.config.menuTimeoutSeconds}"></label><span class="field-hint">Après deux silences, l’appel est proposé à un agent.</span><button class="button button-primary" type="submit">Enregistrer</button></form></section>
+      <section class="panel settings-panel holidays-panel"><div class="panel-heading"><div><h2>Jours fériés <span class="count-chip">${state.config.holidays.length}</span></h2><p>Le service est annoncé fermé ces jours-là. Les fêtes musulmanes (Korité, Tabaski, Maouloud, Baptême du Prophète, Achoura) sont à ajouter chaque année selon l’annonce officielle.</p></div><button class="text-button" data-action="reset-holidays">Rétablir la liste du Mali</button></div>
+        ${state.config.holidays.length ? `<ul class="holiday-list">${state.config.holidays.map((holiday) => `<li><span><strong>${escapeHtml(holiday.label)}</strong><small>${escapeHtml(describeHolidayDate(holiday, year))}</small></span><button class="delete-action" data-action="delete-holiday" data-id="${escapeAttr(holiday.id)}" aria-label="Retirer ${escapeAttr(holiday.label)}">×</button></li>`).join("")}</ul>` : emptyState("Aucun jour férié", "Ajoutez les jours de fermeture de l’administration.")}
+        <form id="holiday-form" class="holiday-form"><label>Nom<input name="label" maxlength="60" required placeholder="Tabaski"></label><label>Date<input type="date" name="date" required></label><label>Répétition<select name="kind"><option value="date">Cette date uniquement</option><option value="fixed">Chaque année</option></select></label><button class="button button-secondary" type="submit">Ajouter</button></form></section>
+      <section class="panel settings-panel"><div class="panel-heading"><div><h2>Importer une configuration</h2><p>Fichier exporté depuis SVI Mali (svi-mali-parametres.json)</p></div><span class="settings-icon">↥</span></div><label class="upload-dropzone import-dropzone"><span class="upload-icon">↑</span><strong>Choisir un fichier JSON</strong><small>Remplace le parcours, les horaires, les langues, les jours fériés, le profil SIP et les extensions. Les rappels, statistiques et fichiers audio sont conservés.</small><input type="file" id="import-file" accept="application/json,.json"></label><button class="button button-secondary" data-action="export-config">↓ Exporter la configuration actuelle</button></section>
       <section class="panel settings-panel"><div class="panel-heading"><div><h2>Enregistrement des appels</h2><p>Le MVP ne propose pas de capture audio des appelants.</p></div><span class="record-off">DÉSACTIVÉ</span></div><div class="setting-row"><span class="setting-symbol lock-symbol">⌑</span><div><strong>Enregistrement des conversations</strong><small>Désactivé et non disponible dans ce prototype. Les annonces audio importées sont des fichiers statiques, distincts des appels.</small></div><span class="toggle-off" aria-label="Enregistrement des appels désactivé"><span></span></span></div></section>
       <section class="panel settings-panel"><div class="panel-heading"><div><h2>Données de démonstration</h2><p>Stockées localement dans ce navigateur</p></div><span class="settings-icon">⌂</span></div><div class="retention-list"><div><span>Événements et rapports agrégés</span><strong>30 jours</strong></div><div><span>Rappels en attente</span><strong>30 jours</strong></div><div><span>Rappels clôturés</span><strong>7 jours</strong></div><div><span>Enregistrement audio</span><strong>Aucun</strong></div></div><button class="button button-danger-outline" data-action="clear-data">Effacer les données de démonstration</button></section>
       <section class="panel settings-panel"><div class="panel-heading"><div><h2>Connexion téléphonique</h2><p>Pré-requis à une exploitation réelle</p></div><span class="status-label status-off"><span class="status-dot"></span>Non connecté</span></div><ul class="integration-list"><li><span>Numéro ou renvoi opérateur</span><b>Non provisionné</b></li><li><span>Trunk SIP / PBX</span><b>Non configuré</b></li><li><span>Comptes agents</span><b>Non configurés</b></li><li><span>Authentification administrateur</span><b>Non incluse</b></li></ul><p class="integration-footnote">Ne saisissez aucun secret ni donnée client dans cette démonstration. La mise en service nécessite un audit, un opérateur agréé et une infrastructure sécurisée.</p></section></div>
@@ -366,7 +425,7 @@ function handleClick(event) {
   const pageLink = event.target.closest("[data-page-link]");
   if (pageLink) return navigate(pageLink.dataset.pageLink);
   const button = event.target.closest("[data-action]");
-  if (!button) return;
+  if (!button || button.disabled) return;
   const { action, id } = button.dataset;
   if (action === "start-simulation") startSimulator();
   if (action === "cancel-endpoint-edit") {
@@ -402,18 +461,61 @@ function handleClick(event) {
       showToast(error.message, "error");
     }
   }
+  if (action === "export-asterisk") {
+    const draft = buildAsteriskDraft(state);
+    if (id === "pjsip") downloadText(draft.pjsipConf, "pjsip.conf");
+    else downloadText(draft.extensionsConf, "extensions.conf");
+    showToast("Brouillon téléchargé : à relire et tester par un intégrateur.");
+  }
+  if (action === "export-csv") {
+    downloadText(buildCallsCsv(state, new Date(), reportDays), `svi-appels-${reportDays}j.csv`, "text/csv");
+  }
+  if (action === "apply-template") {
+    const template = FLOW_TEMPLATES.find((item) => item.id === id);
+    if (template && window.confirm(`Remplacer l’organisation, l’accueil, les horaires et le menu par le modèle « ${template.name} » ?`)) {
+      applyTemplate(state, id);
+      saveState();
+      render();
+      showToast(`Modèle « ${template.name} » appliqué. Pensez à faire valider les textes.`);
+    }
+  }
+  if (action === "audio-language") {
+    audioLanguage = id;
+    render();
+    pageContent.querySelector(`[data-action="audio-language"][data-id="${id}"]`)?.focus();
+  }
+  if (action === "delete-holiday") {
+    removeHoliday(state, id);
+    saveState();
+    render();
+    showToast("Jour férié retiré.");
+  }
+  if (action === "reset-holidays") {
+    if (window.confirm("Remplacer la liste par les jours fériés à date fixe du Mali et le lundi de Pâques ?")) {
+      state.config.holidays = defaultHolidays();
+      saveState();
+      render();
+      showToast("Liste des jours fériés du Mali rétablie.");
+    }
+  }
+  if (action === "confirm-import") confirmImport();
+  if (action === "cancel-import") {
+    pendingImport = null;
+    hideOverlay();
+  }
   if (action === "delete-audio") void deleteAudioAssetFromLibrary(id);
   if (action === "select-architecture") {
     selectedArchitecture = id;
     render();
   }
-  if (action === "sim-key") chooseMenu(button.dataset.key);
+  if (action === "sim-key") pressKey(button.dataset.key);
+  if (action === "sim-voice") toggleSimulatorVoice();
   if (action === "sim-close") closeSimulator(true);
   if (action === "sim-back") showSimulatorHome();
   if (action === "sim-open-anyway") {
     simulator.closedMode = false;
     simulator.pendingOutcome = null;
-    showSimulatorMenu();
+    showOpening();
   }
   if (action === "sim-closed-callback") showCallbackForm(button.dataset.key);
   if (action === "dismiss-about" || action === "cancel-clear") hideOverlay();
@@ -434,106 +536,105 @@ function handleClick(event) {
 }
 
 function handleSubmit(event) {
-  if (event.target.id === "flow-form") {
+  const form = event.target;
+  const data = new FormData(form);
+  const attempt = (successMessage, apply) => {
     event.preventDefault();
-    const form = new FormData(event.target);
     try {
-      updateFlowConfig(state, {
-        organization: form.get("organization"),
-        greeting: form.get("greeting"),
-        services: DEFAULT_CONFIG.services.map((service) => ({
-          key: service.key,
-          label: form.get(`label-${service.key}`),
-          destination: form.get(`destination-${service.key}`),
-          action: form.get(`action-${service.key}`),
+      apply();
+      saveState();
+      render();
+      showToast(successMessage);
+    } catch (error) {
+      showToast(error.message, "error");
+    }
+  };
+  if (form.id === "flow-form") {
+    attempt("Parcours vocal enregistré.", () => updateFlowConfig(state, {
+      organization: data.get("organization"),
+      greeting: data.get("greeting"),
+      services: MENU_KEYS.map((key) => ({
+        key,
+        label: data.get(`label-${key}`),
+        destination: data.get(`destination-${key}`),
+        action: data.get(`action-${key}`),
+        message: data.get(`message-${key}`),
+        children: MENU_KEYS.map((childKey) => ({
+          key: childKey,
+          label: data.get(`child-${key}-${childKey}-label`),
+          destination: data.get(`child-${key}-${childKey}-destination`),
+          action: data.get(`child-${key}-${childKey}-action`),
+          message: data.get(`child-${key}-${childKey}-message`),
         })),
-      });
-      saveState();
-      render();
-      showToast("Parcours vocal enregistré.");
-    } catch (error) {
-      showToast(error.message, "error");
-    }
+      })),
+    }));
   }
-  if (event.target.id === "hours-form") {
-    event.preventDefault();
-    const form = new FormData(event.target);
-    try {
-      updateOpeningHours(state, form.get("openingTime"), form.get("closingTime"));
-      saveState();
-      render();
-      showToast("Horaires enregistrés.");
-    } catch (error) {
-      showToast(error.message, "error");
-    }
+  if (form.id === "languages-form") {
+    attempt("Langues enregistrées.", () => updateLanguages(state, ["fr", ...data.getAll("languages")]));
   }
-  if (event.target.id === "endpoint-form") {
-    event.preventDefault();
-    const form = new FormData(event.target);
+  if (form.id === "hours-form") {
+    attempt("Horaires enregistrés.", () => updateOpeningHours(state, data.get("openingTime"), data.get("closingTime")));
+  }
+  if (form.id === "timeout-form") {
+    attempt("Délai enregistré.", () => updateMenuTimeout(state, data.get("menuTimeoutSeconds")));
+  }
+  if (form.id === "holiday-form") {
+    attempt("Jour férié ajouté.", () => {
+      const kind = data.get("kind");
+      const date = String(data.get("date") ?? "");
+      addHoliday(state, { kind, date: kind === "fixed" ? date.slice(5) : date, label: data.get("label") });
+    });
+  }
+  if (form.id === "endpoint-form") {
     const current = editingEndpointId
       ? state.endpoints.find((item) => item.id === editingEndpointId)
       : null;
-    try {
+    attempt(current ? "Fiche de terminal mise à jour." : "Extension ajoutée.", () => {
       const values = {
-        extension: form.get("extension"),
-        label: form.get("label"),
-        type: current?.type ?? form.get("type"),
-        gateway: form.get("gateway"),
-        port: form.get("port"),
+        extension: data.get("extension"),
+        label: data.get("label"),
+        type: current?.type ?? data.get("type"),
+        gateway: data.get("gateway"),
+        port: data.get("port"),
       };
       if (current) updateEndpoint(state, current.id, values);
       else addEndpoint(state, values);
       editingEndpointId = null;
-      saveState();
-      render();
-      showToast(current ? "Fiche de terminal mise à jour." : "Extension ajoutée.");
-    } catch (error) {
-      showToast(error.message, "error");
-    }
+    });
   }
-  if (event.target.id === "pbx-form") {
-    event.preventDefault();
-    const form = new FormData(event.target);
-    const host = form.get("pbxHost").trim();
-    if (host && !validatePbxHost(host)) {
-      return showToast("Saisissez un nom d’hôte PBX valide, sans protocole ni secret.", "error");
-    }
-    state.config.pbxHost = host;
-    state.config.sipPort = Number(form.get("sipPort"));
-    state.config.sipTransport = form.get("sipTransport");
-    saveState();
-    render();
-    showToast("Profil PBX enregistré localement; aucune connexion n’a été effectuée.");
-  }
-  if (event.target.id === "audio-upload-form") {
-    event.preventDefault();
-    void uploadAudioFile(event.target);
-  }
-  if (event.target.id === "audio-assign-form") {
-    event.preventDefault();
-    const form = new FormData(event.target);
-    try {
-      for (const promptKey of AUDIO_PROMPT_KEYS) {
-        assignAudioPrompt(state, promptKey, form.get(promptKey) || null);
+  if (form.id === "pbx-form") {
+    attempt("Profil PBX enregistré localement; aucune connexion n’a été effectuée.", () => {
+      const host = data.get("pbxHost").trim();
+      if (host && !validatePbxHost(host)) {
+        throw new TypeError("Saisissez un nom d’hôte PBX valide, sans protocole ni secret.");
       }
-      saveState();
-      render();
-      showToast("Associations audio enregistrées.");
-    } catch (error) {
-      showToast(error.message, "error");
-    }
+      state.config.pbxHost = host;
+      state.config.sipPort = Number(data.get("sipPort"));
+      state.config.sipTransport = data.get("sipTransport");
+    });
   }
-  if (event.target.id === "callback-form") {
+  if (form.id === "audio-upload-form") {
     event.preventDefault();
-    const form = new FormData(event.target);
-    const phone = form.get("phone");
+    void uploadAudioFile(form);
+  }
+  if (form.id === "audio-assign-form") {
+    attempt("Associations audio enregistrées.", () => {
+      for (const { slot } of promptSlots(state.config)) {
+        assignAudioPrompt(state, audioLanguage, slot, data.get(slot) || null);
+      }
+      if (data.has("__language-menu")) assignLanguageMenuPrompt(state, data.get("__language-menu") || null);
+    });
+  }
+  if (form.id === "callback-form") {
+    event.preventDefault();
+    const phone = data.get("phone");
     if (!validatePhone(phone)) {
       document.querySelector("#callback-phone-error").textContent =
         "Entrez 8 chiffres, avec +223 en option.";
       return;
     }
     try {
-      addCallback(state, { phone, reason: form.get("reason") });
+      addCallback(state, { phone, reason: data.get("reason") });
       recordSimulatorOutcome({ option: simulator.callbackKey ?? "3", outcome: "rappel_demande" });
       saveState();
       finishSimulation("Votre demande de rappel est enregistrée sur cet appareil.");
@@ -544,12 +645,22 @@ function handleSubmit(event) {
 }
 
 function handleChange(event) {
-  if (event.target.matches("#endpoint-form [name=type]")) {
-    document.querySelector(".analog-fields")?.classList.toggle(
-      "hidden",
-      event.target.value !== "analog",
-    );
+  const target = event.target;
+  if (target.matches("#endpoint-form [name=type]")) {
+    document.querySelector(".analog-fields")?.classList.toggle("hidden", target.value !== "analog");
   }
+  if (target.matches("[data-option-action]")) {
+    const scope = target.closest(target.dataset.optionAction === "child" ? ".child-editor" : ".service-editor");
+    const body = scope?.querySelector(":scope > .option-body");
+    body?.querySelector(":scope > .message-field")?.classList.toggle("hidden", target.value !== "information");
+    body?.querySelector(":scope > .children-editor")?.classList.toggle("hidden", target.value !== "sousmenu");
+  }
+  if (target.matches("#report-period")) {
+    reportDays = Number(target.value);
+    render();
+    pageContent.querySelector("#report-period")?.focus();
+  }
+  if (target.matches("#import-file")) void readImportFile(target);
 }
 
 function handleKeydown(event) {
@@ -564,11 +675,13 @@ function handleKeydown(event) {
     trapFocus(event, dialog);
     return;
   }
-  if (!simulator || simulator.screen !== "menu") return;
-  if (/^\d$/.test(event.key)) chooseMenu(event.key);
+  if (!simulator || !["menu", "language"].includes(simulator.screen)) return;
+  if (/^[\d*#]$/.test(event.key)) {
+    event.preventDefault();
+    pressKey(event.key);
+  }
 }
 
-/** Garde le focus clavier à l’intérieur de la fenêtre ouverte. */
 function trapFocus(event, dialog) {
   const focusable = [...dialog.querySelectorAll(FOCUSABLE)].filter((element) => element.offsetParent !== null);
   if (!focusable.length) return;
@@ -614,14 +727,27 @@ function hideOverlay() {
   overlayReturnSelector = null;
 }
 
+/* ------------------------------------------------------------------ */
+/* Simulateur d'appel                                                  */
+/* ------------------------------------------------------------------ */
+
 function startSimulator() {
+  const status = openingStatus(state.config, new Date());
   simulator = {
-    screen: "menu",
+    screen: null,
+    lang: "fr",
+    level: null,
     invalid: 0,
+    noInput: 0,
     pendingOutcome: null,
     recorded: false,
     callbackKey: null,
-    closedMode: !isOpenAt(state.config),
+    closedMode: !status.open,
+    status,
+    startedAt: Date.now(),
+    timeoutId: null,
+    tickId: setInterval(updateDuration, 1000),
+    token: 0,
   };
   showSimulatorHome();
 }
@@ -629,98 +755,256 @@ function startSimulator() {
 function showSimulatorHome() {
   if (!simulator) return;
   if (simulator.closedMode) showClosedScreen();
-  else showSimulatorMenu();
+  else if (simulator.screen === null) showOpening();
+  else showMenu(simulator.level);
+}
+
+/** Début de l'appel pendant les horaires : choix de la langue s'il y en a plusieurs, sinon menu. */
+function showOpening() {
+  if (state.config.languages.length > 1) showLanguageScreen();
+  else showMenu(null);
+}
+
+function elapsedLabel() {
+  const seconds = Math.floor((Date.now() - (simulator?.startedAt ?? Date.now())) / 1000);
+  return `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+}
+
+function updateDuration() {
+  const element = overlayRoot.querySelector("#sim-duration");
+  if (element && simulator) element.textContent = elapsedLabel();
 }
 
 function simFrame({ label, body, footer, result = true, focus }) {
-  showOverlay(`<div class="modal-backdrop" data-action="sim-close"><section class="sim-modal${result ? " result-modal" : ""}" role="dialog" aria-modal="true" aria-labelledby="sim-title"><div class="sim-header"><div><span class="sim-live-dot"></span><span>${label}</span></div><button class="modal-close" data-action="sim-close" aria-label="Fermer">×</button></div>${body}<div class="sim-footer">${footer}</div></section></div>`, focus);
+  showOverlay(`<div class="modal-backdrop" data-action="sim-close"><section class="sim-modal${result ? " result-modal" : ""}" role="dialog" aria-modal="true" aria-labelledby="sim-title"><div class="sim-header"><div><span class="sim-live-dot"></span><span>${label}</span></div><div class="sim-header-actions"><button class="sim-voice-toggle" data-action="sim-voice" aria-pressed="${simVoice}" title="${simVoice ? "Couper la voix" : "Activer la voix"}">${simVoice ? "🔊 Voix" : "🔇 Muet"}</button><button class="modal-close" data-action="sim-close" aria-label="Fermer">×</button></div></div>${body}<div class="sim-footer"><span>◖ &nbsp;Durée : <span id="sim-duration">${elapsedLabel()}</span></span>${footer}</div></section></div>`, focus);
 }
 
-function showSimulatorMenu() {
-  if (!simulator) return;
-  simulator.screen = "menu";
+/** Lecteur de l'annonce de l'écran courant (marqué pour être joué automatiquement). */
+function simPrompt(assetId, label) {
+  if (!assetId) return "";
+  const asset = state.audioAssets.find((item) => item.id === assetId);
+  if (!asset) return "";
+  const player = audioBlobs.has(assetId)
+    ? `<audio controls preload="auto" data-sim-prompt src="${createAudioObjectUrl(assetId)}" aria-label="${escapeAttr(label)}"></audio>`
+    : `<span class="audio-missing">${audioFilesReady ? "Fichier absent de ce navigateur" : "Chargement du fichier audio…"}</span>`;
+  return `<div class="sim-audio-prompt"><span>${escapeHtml(label)} · ${escapeHtml(asset.fileName)}</span>${player}</div>`;
+}
+
+function missingLanguageNote(assetId) {
+  if (simulator.lang === "fr" || assetId) return "";
+  return `<p class="sim-language-note">Annonce en ${escapeHtml(languageLabel(simulator.lang))} non enregistrée : texte affiché en français.</p>`;
+}
+
+function stopAnnouncement() {
+  if (simulator) simulator.token += 1;
+  stopSpeaking();
+  overlayRoot.querySelectorAll("audio").forEach((audio) => audio.pause());
+}
+
+/**
+ * Joue l'annonce de l'écran : fichier audio associé s'il existe, sinon synthèse vocale en français.
+ * `onDone` est appelé à la fin (ou tout de suite si la voix est coupée), pour démarrer le délai de saisie.
+ */
+function announce(text, onDone = () => {}) {
+  stopAnnouncement();
+  const token = simulator.token;
+  const done = () => {
+    if (simulator && simulator.token === token) onDone();
+  };
+  if (!simVoice) return done();
+  const audio = overlayRoot.querySelector("audio[data-sim-prompt]");
+  if (audio) {
+    audio.addEventListener("ended", done, { once: true });
+    audio.play().catch(() => (simulator.lang === "fr" ? speak(text, done) : done()));
+    return;
+  }
+  if (simulator.lang === "fr") speak(text, done);
+  else done();
+}
+
+function armTimeout() {
+  clearTimeout(simulator?.timeoutId);
+  if (!simulator || !["menu", "language"].includes(simulator.screen)) return;
+  simulator.timeoutId = setTimeout(handleNoInput, state.config.menuTimeoutSeconds * 1000);
+}
+
+function toggleSimulatorVoice() {
+  simVoice = !simVoice;
+  const button = overlayRoot.querySelector("[data-action=sim-voice]");
+  if (button) {
+    button.setAttribute("aria-pressed", String(simVoice));
+    button.textContent = simVoice ? "🔊 Voix" : "🔇 Muet";
+    button.title = simVoice ? "Couper la voix" : "Activer la voix";
+  }
+  if (!simVoice) {
+    stopAnnouncement();
+    armTimeout();
+  }
+}
+
+function showLanguageScreen() {
+  simulator.screen = "language";
+  const languages = state.config.languages;
+  const text = languages.map((code, index) => `Pour le ${languageLabel(code).split(" ")[0].toLowerCase()}, tapez ${index + 1}.`).join(" ");
   simFrame({
-    label: "SIMULATION LOCALE",
+    label: "CHOIX DE LA LANGUE",
     result: false,
     focus: ".sim-option",
-    body: `<div class="sim-body"><p class="eyebrow">APPEL ENTRANT · TEST</p><h2 id="sim-title">${escapeHtml(state.config.organization)}</h2><p class="sim-greeting">« ${escapeHtml(state.config.greeting)} »</p>${assignedAudioPlayer("greeting", "Écouter l’annonce d’accueil")}<p class="sim-prompt">Choisissez une option pour continuer :</p><div class="sim-options">${state.config.services.map((service) => `<button class="sim-option" data-action="sim-key" data-key="${service.key}"><span class="keycap">${service.key}</span><span>${escapeHtml(service.label)}</span><span class="option-chevron">›</span></button>`).join("")}<button class="sim-option agent-option" data-action="sim-key" data-key="0"><span class="keycap agent-key">0</span><span>Parler à un agent</span><span class="option-chevron">›</span></button></div><p class="sim-hint">Clavier : touches numériques · Aucun appel réel n’est effectué.</p></div>`,
-    footer: `<span>◖ &nbsp;Durée simulée : 00:00</span><button class="text-button hangup-button" data-action="sim-close">Terminer le test</button>`,
+    body: `<div class="sim-body"><p class="eyebrow">APPEL ENTRANT · TEST</p><h2 id="sim-title">${escapeHtml(state.config.organization)}</h2>${simPrompt(state.config.languageMenuPrompt, "Choix de la langue")}<p class="sim-prompt">Choisissez votre langue :</p><div class="sim-options">${languages.map((code, index) => `<button class="sim-option" data-action="sim-key" data-key="${index + 1}"><span class="keycap">${index + 1}</span><span>${escapeHtml(languageLabel(code))}</span><span class="option-chevron">›</span></button>`).join("")}</div><p class="sim-hint">Sans choix, le français est utilisé.</p></div>`,
+    footer: `<button class="text-button hangup-button" data-action="sim-close">Terminer le test</button>`,
   });
+  announce(text, armTimeout);
 }
 
-/** Écran affiché hors des horaires d’ouverture : annonce de fermeture et, si configuré, demande de rappel. */
+function menuSpeech(level) {
+  const options = menuOptions(state.config, level);
+  const choices = options.map((option) => `Pour ${option.label}, tapez ${option.key}.`).join(" ");
+  if (level === null) {
+    const agent = /tapez 0/i.test(state.config.greeting) ? "" : " Pour parler à un agent, tapez 0.";
+    return `${state.config.greeting} ${choices}${agent}`;
+  }
+  const parent = findOption(state.config, level);
+  return `${parent?.label ?? ""}. ${choices} Pour revenir au menu précédent, tapez dièse. Pour réécouter, tapez étoile.`;
+}
+
+function showMenu(level, notice = "") {
+  if (!simulator) return;
+  simulator.screen = "menu";
+  simulator.level = level;
+  const options = menuOptions(state.config, level);
+  const parent = level === null ? null : findOption(state.config, level);
+  const slot = level ?? "greeting";
+  const assetId = promptAssetId(state.config, simulator.lang, slot);
+  simFrame({
+    label: level === null ? "SIMULATION LOCALE" : `SOUS-MENU ${level}`,
+    result: false,
+    focus: ".sim-option",
+    body: `<div class="sim-body"><p class="eyebrow">${level === null ? "APPEL ENTRANT · TEST" : `OPTION ${level} · SOUS-MENU`}${simulator.lang !== "fr" ? ` · ${escapeHtml(languageLabel(simulator.lang).toUpperCase())}` : ""}</p><h2 id="sim-title">${escapeHtml(level === null ? state.config.organization : parent.label)}</h2>${level === null ? `<p class="sim-greeting">« ${escapeHtml(state.config.greeting)} »</p>` : ""}${simPrompt(assetId, level === null ? "Annonce d’accueil" : `Annonce du sous-menu ${level}`)}${missingLanguageNote(assetId)}<p class="sim-prompt ${notice ? "error-text" : ""}">${escapeHtml(notice || "Choisissez une option pour continuer :")}</p><div class="sim-options">${options.map((option) => `<button class="sim-option" data-action="sim-key" data-key="${option.key}"><span class="keycap">${option.key}</span><span>${escapeHtml(option.label)}${option.action === "sousmenu" ? " <small>· sous-menu</small>" : ""}</span><span class="option-chevron">›</span></button>`).join("")}<button class="sim-option agent-option" data-action="sim-key" data-key="0"><span class="keycap agent-key">0</span><span>Parler à un agent</span><span class="option-chevron">›</span></button></div><div class="sim-extra-keys"><button class="small-action" data-action="sim-key" data-key="*">* Réécouter</button>${level === null ? "" : `<button class="small-action" data-action="sim-key" data-key="#"># Menu précédent</button>`}</div><p class="sim-hint">Clavier : touches 0-9, * et # · Délai de saisie : ${state.config.menuTimeoutSeconds} s · Aucun appel réel.</p></div>`,
+    footer: `<button class="text-button hangup-button" data-action="sim-close">Terminer le test</button>`,
+  });
+  announce(notice ? `${notice} ${menuSpeech(level)}` : menuSpeech(level), armTimeout);
+}
+
+function pressKey(key) {
+  if (!simulator) return;
+  if (simulator.screen === "language") return chooseLanguage(key);
+  if (simulator.screen !== "menu") return;
+  clearTimeout(simulator.timeoutId);
+  const level = simulator.level;
+  if (key === "*") return showMenu(level);
+  if (key === "#") return showMenu(null);
+  if (key === "0") return showTransfer(null, "0");
+  const option = menuOptions(state.config, level).find((item) => item.key === key);
+  if (!option) return handleInvalidKey();
+  simulator.invalid = 0;
+  simulator.noInput = 0;
+  const path = level === null ? key : `${level}.${key}`;
+  if (option.action === "sousmenu") showMenu(key);
+  else if (option.action === "information") showInformation(option, path);
+  else if (option.action === "transfert") showTransfer(option, path);
+  else if (option.action === "rappel") showCallbackForm(path);
+}
+
+function chooseLanguage(key) {
+  clearTimeout(simulator.timeoutId);
+  const code = state.config.languages[Number(key) - 1];
+  if (!code) return;
+  simulator.lang = code;
+  showMenu(null);
+}
+
+function hoursSentence() {
+  return `Le service est ouvert du lundi au vendredi, de ${spokenTime(state.config.openingTime)} à ${spokenTime(state.config.closingTime)}.`;
+}
+
+function showInformation(option, path) {
+  simulator.pendingOutcome = { option: path, outcome: outcomeForAction("information") };
+  simulator.screen = "info";
+  const message = option.message || hoursSentence();
+  const assetId = promptAssetId(state.config, simulator.lang, path);
+  simFrame({
+    label: `OPTION ${path} · INFORMATION`,
+    focus: "[data-action=sim-back]",
+    body: `<div class="result-content"><span class="result-icon info-result">i</span><h2 id="sim-title">${escapeHtml(option.label)}</h2><p>${escapeHtml(message)}</p>${simPrompt(assetId, `Annonce de l’option ${path}`)}${missingLanguageNote(assetId)}<div class="sim-callout">Message de démonstration · À faire confirmer par l’organisation.</div><button class="button button-primary" data-action="sim-back">Retour au menu</button></div>`,
+    footer: `<button class="text-button hangup-button" data-action="sim-close">Terminer</button>`,
+  });
+  announce(message);
+}
+
+function showTransfer(option, path) {
+  simulator.pendingOutcome = { option: path, outcome: outcomeForAction("transfert") };
+  simulator.screen = "transfer";
+  const destination = option ? option.destination : "un agent";
+  const assetId = option ? promptAssetId(state.config, simulator.lang, path) : null;
+  simFrame({
+    label: "TRANSFERT SIMULÉ",
+    focus: "[data-action=sim-back]",
+    body: `<div class="result-content"><span class="result-icon transfer-result">⇢</span><h2 id="sim-title">${option ? escapeHtml(option.label) : "Option agent"}</h2><p>Dans un déploiement réel, cet appel serait dirigé vers <strong>${escapeHtml(destination)}</strong>.</p>${option ? simPrompt(assetId, `Annonce de l’option ${path}`) : ""}<div class="sim-callout">Aucun poste ou numéro téléphonique n’est configuré. Le transfert n’a pas lieu.</div><button class="button button-primary" data-action="sim-back">Retour au menu</button></div>`,
+    footer: `<button class="text-button hangup-button" data-action="sim-close">Terminer</button>`,
+  });
+  announce(`Veuillez patienter, nous transférons votre appel vers ${destination}.`);
+}
+
+function showCallbackForm(path) {
+  simulator.screen = "callback";
+  simulator.callbackKey = path;
+  const assetId = promptAssetId(state.config, simulator.lang, path);
+  simFrame({
+    label: `OPTION ${escapeHtml(path)} · DEMANDE DE RAPPEL`,
+    focus: "#callback-phone",
+    body: `<div class="result-content callback-form-content"><span class="result-icon callback-result">↗</span><h2 id="sim-title">Être rappelé</h2><p>Seules les informations nécessaires au rappel sont demandées. N’indiquez aucun détail sensible.</p>${simPrompt(assetId, `Annonce de l’option ${path}`)}<form id="callback-form" class="form-stack"><label>Numéro de téléphone<input id="callback-phone" name="phone" type="tel" autocomplete="tel" inputmode="tel" placeholder="70 12 34 56" required aria-describedby="callback-phone-error"><span id="callback-phone-error" class="field-error" aria-live="polite"></span></label><label>Motif général<select name="reason" required><option value="information">Demande d’information</option><option value="rendez-vous">Rendez-vous</option><option value="autre">Autre demande</option></select></label><p class="consent-note">En demandant ce rappel, vous acceptez que ce numéro soit utilisé uniquement pour vous recontacter au sujet de cette demande.</p><button class="button button-primary" type="submit">Confirmer ma demande</button></form><button class="text-button back-menu" data-action="sim-back">← Retour</button></div>`,
+    footer: `<button class="text-button hangup-button" data-action="sim-close">Annuler</button>`,
+  });
+  announce("Pour être rappelé, saisissez votre numéro de téléphone à huit chiffres.");
+}
+
+/** Écran affiché hors des horaires ou un jour férié : annonce de fermeture et, si configuré, demande de rappel. */
 function showClosedScreen() {
   simulator.screen = "closed";
   simulator.pendingOutcome = { option: "aucune", outcome: "hors_horaires" };
   const callbackService = state.config.services.find((service) => service.action === "rappel");
+  const reason = simulator.status.holiday
+    ? `Aujourd’hui est un jour férié (${simulator.status.holiday}).`
+    : "Nos services sont actuellement fermés.";
+  const text = `${reason} ${hoursSentence()}${callbackService ? ` Pour être rappelé, tapez ${callbackService.key}.` : ""}`;
   simFrame({
-    label: "HORS HORAIRES",
-    body: `<div class="result-content"><span class="result-icon transfer-result">◷</span><h2 id="sim-title">Service fermé</h2><p>${escapeHtml(state.config.organization)} est ouvert du lundi au vendredi, de ${escapeHtml(state.config.openingTime)} à ${escapeHtml(state.config.closingTime)}.</p>${assignedAudioPlayer("closed", "Écouter l’annonce de fermeture")}<div class="sim-callout">L’heure de cet appareil est hors des horaires configurés. Le menu n’est pas proposé à l’appelant.</div>${callbackService ? `<button class="button button-primary" data-action="sim-closed-callback" data-key="${callbackService.key}">Demander un rappel</button>` : ""}<button class="text-button back-menu" data-action="sim-open-anyway">Tester le menu comme pendant les horaires →</button></div>`,
-    footer: `<span>◖ &nbsp;Résultat enregistré sans donnée d’appelant</span><button class="text-button hangup-button" data-action="sim-close">Terminer</button>`,
+    label: simulator.status.holiday ? "JOUR FÉRIÉ" : "HORS HORAIRES",
+    body: `<div class="result-content"><span class="result-icon transfer-result">◷</span><h2 id="sim-title">Service fermé</h2><p>${escapeHtml(reason)} ${escapeHtml(state.config.organization)} est ouvert du lundi au vendredi, de ${escapeHtml(state.config.openingTime)} à ${escapeHtml(state.config.closingTime)}.</p>${simPrompt(promptAssetId(state.config, "fr", "closed"), "Annonce de fermeture")}<div class="sim-callout">La date et l’heure de cet appareil sont hors des horaires configurés. Le menu n’est pas proposé à l’appelant.</div>${callbackService ? `<button class="button button-primary" data-action="sim-closed-callback" data-key="${callbackService.key}">Demander un rappel</button>` : ""}<button class="text-button back-menu" data-action="sim-open-anyway">Tester le menu comme pendant les horaires →</button></div>`,
+    footer: `<button class="text-button hangup-button" data-action="sim-close">Terminer</button>`,
   });
-}
-
-function chooseMenu(key) {
-  if (!simulator || simulator.screen !== "menu") return;
-  if (key === "0") return showTransfer(null);
-  const service = state.config.services.find((item) => item.key === key);
-  if (!service) return handleInvalidKey();
-  simulator.invalid = 0;
-  if (service.action === "information") showInformation(service);
-  else if (service.action === "transfert") showTransfer(service);
-  else if (service.action === "rappel") showCallbackForm(service.key);
-}
-
-function showInformation(service) {
-  simulator.pendingOutcome = { option: service.key, outcome: outcomeForAction("information") };
-  simulator.screen = "info";
-  simFrame({
-    label: `OPTION ${service.key} · INFORMATION`,
-    focus: "[data-action=sim-back]",
-    body: `<div class="result-content"><span class="result-icon info-result">i</span><h2 id="sim-title">${escapeHtml(service.label)}</h2><p>Le service d’accueil est ouvert du lundi au vendredi, de ${escapeHtml(state.config.openingTime)} à ${escapeHtml(state.config.closingTime)}.</p>${assignedAudioPlayer(service.key, `Écouter l’annonce de l’option ${service.key}`)}<div class="sim-callout">Message de démonstration · Les horaires doivent être confirmés par l’organisation.</div><button class="button button-primary" data-action="sim-back">Retour au menu</button></div>`,
-    footer: `<span>◖ &nbsp;Résultat enregistré sans donnée d’appelant</span><button class="text-button hangup-button" data-action="sim-close">Terminer</button>`,
-  });
-}
-
-function showTransfer(service) {
-  simulator.pendingOutcome = { option: service?.key ?? "0", outcome: outcomeForAction("transfert") };
-  simulator.screen = "transfer";
-  simFrame({
-    label: "TRANSFERT SIMULÉ",
-    focus: "[data-action=sim-back]",
-    body: `<div class="result-content"><span class="result-icon transfer-result">⇢</span><h2 id="sim-title">${service ? escapeHtml(service.label) : "Option agent"}</h2><p>Dans un déploiement réel, cet appel serait dirigé vers <strong>${service ? escapeHtml(service.destination) : "un agent"}</strong>.</p>${service ? assignedAudioPlayer(service.key, `Écouter l’annonce de l’option ${service.key}`) : ""}<div class="sim-callout">Aucun poste ou numéro téléphonique n’est configuré. Le transfert n’a pas lieu.</div><button class="button button-primary" data-action="sim-back">Retour au menu</button></div>`,
-    footer: `<span>◖ &nbsp;Résultat enregistré sans donnée d’appelant</span><button class="text-button hangup-button" data-action="sim-close">Terminer</button>`,
-  });
-}
-
-function showCallbackForm(key) {
-  simulator.screen = "callback";
-  simulator.callbackKey = key;
-  simFrame({
-    label: `OPTION ${escapeHtml(key)} · DEMANDE DE RAPPEL`,
-    focus: "#callback-phone",
-    body: `<div class="result-content callback-form-content"><span class="result-icon callback-result">↗</span><h2 id="sim-title">Être rappelé</h2><p>Seules les informations nécessaires au rappel sont demandées. N’indiquez aucun détail sensible.</p>${assignedAudioPlayer(key, `Écouter l’annonce de l’option ${key}`)}<form id="callback-form" class="form-stack"><label>Numéro de téléphone<input id="callback-phone" name="phone" type="tel" autocomplete="tel" inputmode="tel" placeholder="70 12 34 56" required aria-describedby="callback-phone-error"><span id="callback-phone-error" class="field-error" aria-live="polite"></span></label><label>Motif général<select name="reason" required><option value="information">Demande d’information</option><option value="rendez-vous">Rendez-vous</option><option value="autre">Autre demande</option></select></label><p class="consent-note">En demandant ce rappel, vous acceptez que ce numéro soit utilisé uniquement pour vous recontacter au sujet de cette demande.</p><button class="button button-primary" type="submit">Confirmer ma demande</button></form><button class="text-button back-menu" data-action="sim-back">← Retour</button></div>`,
-    footer: `<span>◖ &nbsp;Le numéro ne sera pas ajouté aux rapports</span><button class="text-button hangup-button" data-action="sim-close">Annuler</button>`,
-  });
+  announce(text);
 }
 
 function handleInvalidKey() {
   simulator.invalid += 1;
-  if (simulator.invalid >= 2) {
-    simulator.invalid = 0;
-    simulator.pendingOutcome = { option: "invalide", outcome: "transfert_simule" };
-    simulator.screen = "invalid";
-    simFrame({
-      label: "AUCUNE OPTION SÉLECTIONNÉE",
-      focus: "[data-action=sim-back]",
-      body: `<div class="result-content"><span class="result-icon transfer-result">⇢</span><h2 id="sim-title">Besoin d’aide ?</h2><p>Après deux erreurs, l’appel serait proposé à un agent dans un déploiement réel.</p><div class="sim-callout">Transfert humain simulé · aucun appel réel n’est effectué.</div><button class="button button-primary" data-action="sim-back">Retour au menu</button></div>`,
-      footer: `<span>◖ &nbsp;Aucun appelant n’est enregistré</span><button class="text-button hangup-button" data-action="sim-close">Terminer</button>`,
-    });
-  } else {
-    const prompt = overlayRoot.querySelector(".sim-prompt");
-    prompt.textContent = "Option non reconnue. Vous pouvez réessayer ou choisir 0 pour un agent.";
-    prompt.classList.add("error-text");
+  if (simulator.invalid >= 2) return showAgentFallback("Option non reconnue à deux reprises.");
+  showMenu(simulator.level, "Option non reconnue. Réessayez, ou tapez 0 pour un agent.");
+}
+
+function handleNoInput() {
+  if (!simulator) return;
+  if (simulator.screen === "language") {
+    simulator.lang = "fr";
+    return showMenu(null);
   }
+  if (simulator.screen !== "menu") return;
+  simulator.noInput += 1;
+  if (simulator.noInput >= 2) return showAgentFallback("Aucun choix reçu à deux reprises.");
+  showMenu(simulator.level, "Nous n’avons pas reçu votre choix.");
+}
+
+function showAgentFallback(reason) {
+  simulator.invalid = 0;
+  simulator.noInput = 0;
+  simulator.pendingOutcome = { option: "invalide", outcome: "transfert_simule" };
+  simulator.screen = "invalid";
+  simFrame({
+    label: "AUCUNE OPTION SÉLECTIONNÉE",
+    focus: "[data-action=sim-back]",
+    body: `<div class="result-content"><span class="result-icon transfer-result">⇢</span><h2 id="sim-title">Besoin d’aide ?</h2><p>${escapeHtml(reason)} Dans un déploiement réel, l’appel serait proposé à un agent.</p><div class="sim-callout">Transfert humain simulé · aucun appel réel n’est effectué.</div><button class="button button-primary" data-action="sim-back">Retour au menu</button></div>`,
+    footer: `<button class="text-button hangup-button" data-action="sim-close">Terminer</button>`,
+  });
+  announce("Nous allons vous mettre en relation avec un agent.");
 }
 
 function finishSimulation(message) {
@@ -728,14 +1012,20 @@ function finishSimulation(message) {
   simFrame({
     label: "DEMANDE ENREGISTRÉE",
     body: `<div class="result-content"><span class="result-icon info-result">✓</span><h2 id="sim-title">Merci</h2><p>${escapeHtml(message)}</p><div class="sim-callout">Aucun agent ne sera averti par cette démonstration.</div><button class="button button-primary" data-action="sim-close">Terminer</button></div>`,
-    footer: `<span>◖ &nbsp;Numéro stocké localement</span><span>Fin du test</span>`,
+    footer: `<span>Fin du test</span>`,
   });
+  announce("Merci, votre demande de rappel est enregistrée.");
 }
 
 function closeSimulator(recordAbandon) {
+  if (simulator) {
+    clearTimeout(simulator.timeoutId);
+    clearInterval(simulator.tickId);
+    stopAnnouncement();
+  }
   if (simulator?.pendingOutcome) {
     recordSimulatorOutcome(simulator.pendingOutcome);
-  } else if (recordAbandon && simulator?.screen === "menu" && !simulator.recorded) {
+  } else if (recordAbandon && ["menu", "language"].includes(simulator?.screen) && !simulator.recorded) {
     recordCall(state, { option: "invalide", outcome: "abandon" });
     saveState();
   }
@@ -899,15 +1189,62 @@ function revokeAudioObjectUrls() {
   audioObjectUrls = [];
 }
 
-function assignedAudioPlayer(promptKey, label) {
-  const assetId = state.config.audioPrompts[promptKey];
+function audioPlayerFor(assetId, label) {
   if (!assetId) return "";
   const asset = state.audioAssets.find((item) => item.id === assetId);
   if (!asset) return "";
   const source = audioBlobs.has(assetId)
     ? `<audio controls preload="none" src="${createAudioObjectUrl(assetId)}" aria-label="${escapeAttr(label)}"></audio>`
     : `<span class="audio-missing">${audioFilesReady ? "Fichier absent de ce navigateur" : "Chargement du fichier audio…"}</span>`;
-  return `<div class="sim-audio-prompt"><span>${escapeHtml(label)} · ${escapeHtml(asset.fileName)}</span>${source}</div>`;
+  return `<div class="sim-audio-prompt"><span>${escapeHtml(asset.fileName)}</span>${source}</div>`;
+}
+
+/* ------------------------------------------------------------------ */
+/* Import de configuration                                             */
+/* ------------------------------------------------------------------ */
+
+async function readImportFile(input) {
+  const file = input.files?.[0];
+  input.value = "";
+  if (!file) return;
+  if (file.size > MAX_IMPORT_BYTES) return showToast("Le fichier dépasse 1 Mo.", "error");
+  try {
+    const data = JSON.parse(await file.text());
+    if (!["svi-mali-configuration-v1", "svi-mali-configuration-v2"].includes(data?.format)) {
+      throw new TypeError("Ce fichier n’est pas un export de configuration SVI Mali.");
+    }
+    pendingImport = data;
+    const optionsCount = Array.isArray(data.menu) ? data.menu.length : 0;
+    const endpointsCount = Array.isArray(data.endpoints) ? data.endpoints.length : 0;
+    showOverlay(`<div class="modal-backdrop" data-action="cancel-import"><section class="confirm-modal" role="dialog" aria-modal="true" aria-labelledby="import-title"><button class="modal-close" data-action="cancel-import" aria-label="Fermer">×</button><span class="result-icon info-result">↥</span><h2 id="import-title">Importer cette configuration ?</h2><p><strong>${escapeHtml(String(data.organization ?? "Organisation sans nom").slice(0, 80))}</strong> · ${optionsCount ? `${optionsCount} options de menu` : "sans menu (export v1)"} · ${endpointsCount} extension(s).</p><p>Le parcours, les horaires, les langues, les jours fériés, le profil SIP et les extensions actuels seront remplacés. Les rappels, statistiques et fichiers audio sont conservés.</p><div class="confirm-actions"><button class="button button-secondary" data-action="cancel-import">Annuler</button><button class="button button-primary" data-action="confirm-import">Importer</button></div></section></div>`, ".confirm-actions .button-secondary");
+  } catch (error) {
+    showToast(error instanceof SyntaxError ? "Fichier JSON illisible." : error.message, "error");
+  }
+}
+
+function confirmImport() {
+  if (!pendingImport) return hideOverlay();
+  try {
+    const warnings = importConfiguration(state, pendingImport);
+    pendingImport = null;
+    saveState();
+    overlayRoot.innerHTML = "";
+    render();
+    hideOverlay();
+    showToast(warnings.length ? `Configuration importée. ${warnings[0]}${warnings.length > 1 ? ` (+${warnings.length - 1} avertissement(s))` : ""}` : "Configuration importée.", warnings.length ? "error" : "success");
+  } catch (error) {
+    showToast(error.message, "error");
+  }
+}
+
+function downloadText(text, fileName, type = "text/plain") {
+  const blob = new Blob([text], { type: `${type};charset=utf-8` });
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement("a");
+  anchor.href = url;
+  anchor.download = fileName;
+  anchor.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 function downloadJson(value, fileName) {
