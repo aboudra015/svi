@@ -4,63 +4,55 @@
     <meta charset="UTF-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; media-src 'self' blob:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'"
+      content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; media-src 'self' blob:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'"
     />
     <meta name="referrer" content="no-referrer" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#102b24" />
     <meta
       name="description"
-      content="Console de démonstration du serveur vocal interactif pour les administrations maliennes."
+      content="Jaabi, l’accueil vocal des administrations maliennes : menu à touches, rappels et rapports."
     />
-    <title>Accueil — SVI Mali</title>
+    <title>Jaabi</title>
     <link rel="icon" href="./favicon.svg" type="image/svg+xml" />
+    <link rel="preload" href="./fonts/atkinson-hyperlegible-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="./fonts/bricolage-grotesque-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="stylesheet" href="./styles.css" />
     <script type="module" src="./src/app.js"></script>
   </head>
   <body>
-    <div class="app-shell">
+    <div id="boot-screen" class="boot-screen" aria-live="polite"><svg class="brand-logo boot-mark" viewBox="0 0 120 120" aria-hidden="true" focusable="false"><path class="logo-bubble" d="M36 8h48c15.5 0 28 12.5 28 28v36c0 15.5-12.5 28-28 28H52l-26 16 6-17C17.5 97 8 86 8 72V36C8 20.5 20.5 8 36 8z"/><path class="logo-j" d="M66 46v32c0 11-6 16-16 16"/><circle class="logo-dot" cx="66" cy="27" r="9"/></svg><span>Chargement…</span></div>
+    <div id="auth-root" class="auth-root" hidden></div>
+    <div class="app-shell" hidden>
       <aside class="sidebar" aria-label="Navigation principale">
-        <a class="brand" href="#accueil" data-page="accueil" aria-label="SVI Mali, accueil">
-          <span class="brand-mark" aria-hidden="true">s</span>
-          <span class="brand-copy"><strong>svi</strong><small>administrations maliennes</small></span>
+        <a class="brand" href="#accueil" aria-label="Jaabi, accueil">
+          <svg class="brand-logo" viewBox="0 0 120 120" aria-hidden="true" focusable="false"><path class="logo-bubble" d="M36 8h48c15.5 0 28 12.5 28 28v36c0 15.5-12.5 28-28 28H52l-26 16 6-17C17.5 97 8 86 8 72V36C8 20.5 20.5 8 36 8z"/><path class="logo-j" d="M66 46v32c0 11-6 16-16 16"/><circle class="logo-dot" cx="66" cy="27" r="9"/></svg>
+          <span class="brand-copy"><strong>jaabi</strong><small>l’administration vous répond</small></span>
         </a>
-        <div class="workspace-label">ESPACE DE TRAVAIL</div>
-        <nav class="nav-list">
-          <button class="nav-link active" data-page="accueil"><span class="nav-icon">◫</span>Vue d’ensemble</button>
-          <button class="nav-link" data-page="parcours"><span class="nav-icon">⌘</span>Parcours vocal</button>
-          <button class="nav-link" data-page="extensions"><span class="nav-icon">▣</span>Extensions &amp; postes</button>
-          <button class="nav-link" data-page="audio"><span class="nav-icon">♫</span>Messages audio</button>
-          <button class="nav-link" data-page="architecture"><span class="nav-icon">⌁</span>Architecture téléphonique</button>
-          <button class="nav-link" data-page="rappels"><span class="nav-icon">↗</span>Demandes de rappel <span class="nav-count" id="callback-count">0</span></button>
-          <button class="nav-link" data-page="rapports"><span class="nav-icon">▥</span>Rapports</button>
-          <button class="nav-link" data-page="reglages"><span class="nav-icon">⚙</span>Réglages</button>
-        </nav>
+        <div class="workspace-label" id="workspace-label">Espace de travail</div>
+        <nav class="nav-list" id="nav-list"></nav>
         <div class="sidebar-bottom">
           <div class="operator-card">
             <span class="status-dot"></span>
-            <div><strong>Mode démonstration</strong><small>Aucun opérateur connecté</small></div>
+            <div><strong>Téléphonie non raccordée</strong><small>Appels simulés uniquement</small></div>
           </div>
-          <div class="profile">
-            <span class="avatar">SM</span>
-            <span><strong>Équipe SVI Mali</strong><small>Administrateur local</small></span>
-            <span class="profile-more">···</span>
-          </div>
+          <div class="profile" id="profile"></div>
         </div>
       </aside>
 
       <main class="main-content">
         <header class="topbar">
-          <div class="breadcrumbs"><span>Administration</span><span class="crumb-separator">/</span><strong id="breadcrumb-current">Vue d’ensemble</strong></div>
+          <div class="breadcrumbs"><span id="breadcrumb-org">Administration</span><span class="crumb-separator">/</span><strong id="breadcrumb-current">Vue d’ensemble</strong></div>
           <div class="topbar-actions">
-            <span class="demo-pill"><span class="status-dot"></span>Environnement de démonstration</span>
-            <button class="icon-button" id="help-button" aria-label="À propos de la démonstration" title="À propos">?</button>
+            <span class="save-status" id="save-status" role="status" aria-live="polite"></span>
+            <label class="org-switcher" id="org-switcher" hidden><span class="sr-only">Structure affichée</span><select id="org-select"></select></label>
+            <button class="icon-button" id="help-button" aria-label="À propos du SVI" title="À propos">?</button>
           </div>
         </header>
         <section id="page-content" class="page-content" aria-live="polite"></section>
         <footer class="footer-note">
-          <span>SVI Mali <span id="current-year"></span></span>
-          <span>Prototype de démonstration · Ne traite aucun appel téléphonique réel</span>
+          <span>Jaabi <span id="current-year"></span></span>
+          <span>Les appels sont simulés : aucune ligne téléphonique n’est raccordée.</span>
         </footer>
       </main>
     </div>

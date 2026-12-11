@@ -1,6 +1,6 @@
 name: Tests SVI Mali
 
-# La mise en ligne est assurée par Render (site statique svi-mali) : ce workflow ne fait que tester.
+# La mise en ligne est assurée par Render : ce workflow ne fait que tester.
 on:
   push:
     branches:
@@ -23,6 +23,20 @@ jobs:
       matrix:
         # Les rapports dépendent du fuseau horaire : on teste au Mali et sur d'autres fuseaux.
         tz: [Africa/Bamako, Africa/Brazzaville, America/New_York, Asia/Tokyo]
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: svi
+          POSTGRES_PASSWORD: svi
+          POSTGRES_DB: svi_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U svi"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     steps:
       - name: Checkout
         # actions/checkout v4.4.0 (épinglé par SHA)
@@ -34,7 +48,11 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 22
-      - name: Run domain tests
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Run tests (métier, sécurité, intégration serveur)
         env:
           TZ: ${{ matrix.tz }}
+          TEST_DATABASE_URL: postgres://svi:svi@localhost:5432/svi_test
         run: npm test
