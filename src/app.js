@@ -1,11 +1,8 @@
 import {
-  CHILD_ACTIONS,
   LANGUAGES,
   MAX_AUDIO_FILES,
   MAX_IMPORT_BYTES,
-  MENU_KEYS,
   MENU_TIMEOUT_RANGE,
-  SERVICE_ACTIONS,
   addAudioAsset,
   addEndpoint,
   addHoliday,
@@ -43,13 +40,15 @@ import {
   validatePhone,
 } from "./domain.js";
 import { describeHolidayDate } from "./holidays.js";
-import { FLOW_TEMPLATES } from "./templates.js";
+import { categoryLabel, groupTemplates } from "./templates.js";
+import { readMenuForm, renderMenuEditor, syncMenuAction } from "./menu-editor.js";
 import { buildAsteriskDraft } from "./asterisk.js";
 import { speak, spokenTime, stopSpeaking } from "./speech.js";
 
 import { ApiError, api, setUnauthorizedHandler } from "./api.js";
 import { renderLogin, renderPasswordChange, renderSetup } from "./auth-ui.js";
 import { createAdminPages } from "./admin-pages.js";
+import { createTemplatePages } from "./template-pages.js";
 import { ROLE_LABELS, can } from "./permissions.js";
 import { KEYPAD, playDtmf } from "./phone.js";
 import {
@@ -67,12 +66,6 @@ import {
   truncate,
 } from "./ui.js";
 
-const ACTION_LABELS = {
-  information: "Diffuser une information",
-  transfert: "Transférer (simulé)",
-  rappel: "Proposer un rappel",
-  sousmenu: "Ouvrir un sous-menu",
-};
 const FOCUSABLE = "button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), audio[controls], [tabindex]:not([tabindex='-1'])";
 
 const pageContent = document.querySelector("#page-content");
@@ -96,6 +89,7 @@ const PAGES = {
   rappels: { title: "Demandes de rappel", icon: "↗", group: "org", allowed: () => canDo("callbacks:read"), render: () => renderCallbacks(), badge: true },
   rapports: { title: "Rapports", icon: "▥", group: "org", allowed: () => canDo("calls:read"), render: () => renderReports() },
   reglages: { title: "Réglages", icon: "⚙", group: "org", allowed: () => canDo("org:read"), render: () => renderSettings(), config: true },
+  modeles: { title: "Modèles de parcours", icon: "◇", group: "admin", allowed: () => session?.user.role === "super_admin", render: () => templatePages.render() },
   structures: { title: "Structures", icon: "▤", group: "admin", allowed: () => session?.user.role === "super_admin", render: () => adminPages.renderStructures() },
   utilisateurs: { title: "Utilisateurs", icon: "☺", group: "admin", allowed: () => session?.user.role === "super_admin" || canDo("users:manage"), render: () => adminPages.renderUsers() },
   journal: { title: "Journal d’activité", icon: "≡", group: "admin", allowed: () => session?.user.role === "super_admin" || canDo("audit:read"), render: () => adminPages.renderAudit() },
@@ -106,6 +100,7 @@ const CONFIG_FORMS = ["flow-form", "languages-form", "endpoint-form", "pbx-form"
 let session = null;
 let organizationId = null;
 let currentOrganization = null;
+let templates = [];
 let state = createInitialState();
 let activePage = "accueil";
 let lastRenderedPage = null;
@@ -131,7 +126,16 @@ const adminPages = createAdminPages({
   switchOrganization: (id) => switchOrganization(id),
   reloadSession: () => reloadSession(),
   reloadOrganization: () => loadOrganizationState(),
+  templates: () => templates,
   showOverlay: (html, focus) => showOverlay(html, focus),
+});
+
+const templatePages = createTemplatePages({
+  templates: () => templates,
+  currentConfig: () => (organizationId ? state.config : null),
+  refresh: () => render(),
+  reloadTemplates: () => loadTemplates(),
+  reloadOrganization: () => loadOrganizationState(),
 });
 
 document.querySelector("#current-year").textContent = new Date().getFullYear();
@@ -220,7 +224,7 @@ async function enterApp() {
   } else {
     organizationId = session.user.organizationId;
   }
-  await loadOrganizationState();
+  await Promise.all([loadOrganizationState(), loadTemplates()]);
   renderChrome();
   lastRenderedPage = null;
   navigate(firstAllowedPage(activePage));
@@ -236,6 +240,15 @@ async function reloadSession() {
     await loadOrganizationState();
   }
   renderChrome();
+}
+
+async function loadTemplates() {
+  try {
+    templates = (await api.get("/api/templates")).templates;
+  } catch (error) {
+    templates = [];
+    showToast(error.message, "error");
+  }
 }
 
 async function loadOrganizationState() {
@@ -339,6 +352,7 @@ function saveState() {
 function navigate(page) {
   const target = PAGES[page]?.allowed() ? page : firstAllowedPage(page);
   if (simulator) closeSimulator(false);
+  if (target !== activePage) templatePages.reset();
   activePage = target;
   document.querySelectorAll(".nav-link").forEach((button) => {
     const current = button.dataset.nav === target;
@@ -564,24 +578,16 @@ function renderHome() {
 }
 
 function renderFlow() {
-  const actionOptions = (actions, selected) => actions.map((value) => `<option value="${value}" ${selected === value ? "selected" : ""}>${ACTION_LABELS[value]}</option>`).join("");
-  const messageField = (name, option, visible) => `<label class="message-field ${visible ? "" : "hidden"}">Message d’information <small>(facultatif)</small><textarea name="${name}" maxlength="240" rows="2" placeholder="Sans message, les horaires d’ouverture sont annoncés.">${escapeHtml(option?.message ?? "")}</textarea></label>`;
-  const childEditor = (service, childKey) => {
-    const child = service.children?.find((item) => item.key === childKey);
-    const prefix = `child-${service.key}-${childKey}`;
-    return `<div class="child-editor"><span class="keycap child-key">${service.key}.${childKey}</span><div class="option-body"><div class="service-fields"><label>Libellé<input name="${prefix}-label" maxlength="48" value="${escapeAttr(child?.label ?? "")}" placeholder="Laisser vide si inutilisé"></label><label>Destination<input name="${prefix}-destination" maxlength="48" value="${escapeAttr(child?.destination ?? "")}"></label><label>Action à l’appui<select name="${prefix}-action" data-option-action="child">${actionOptions(CHILD_ACTIONS, child?.action ?? "information")}</select></label></div>${messageField(`${prefix}-message`, child, (child?.action ?? "information") === "information")}</div></div>`;
-  };
-  const serviceEditor = (service) => `<div class="service-row service-editor"><span class="keycap">${service.key}</span><div class="option-body"><div class="service-fields"><label>Libellé<input name="label-${service.key}" required maxlength="48" value="${escapeAttr(service.label)}"></label><label>Destination de démonstration<input name="destination-${service.key}" required maxlength="48" value="${escapeAttr(service.destination)}"></label><label>Action à l’appui<select name="action-${service.key}" data-option-action="service">${actionOptions(SERVICE_ACTIONS, service.action)}</select></label></div>${messageField(`message-${service.key}`, service, service.action === "information")}<div class="children-editor ${service.action === "sousmenu" ? "" : "hidden"}"><p class="field-hint">Choix du sous-menu : laissez un choix vide pour ne pas l’utiliser. Dans le sous-menu, # ramène au menu principal et * répète l’annonce.</p>${MENU_KEYS.map((childKey) => childEditor(service, childKey)).join("")}</div></div></div>`;
   return `
     <section class="page-heading"><div><h1>Un accueil simple, un agent toujours accessible</h1><p class="muted">Partez d’un modèle ou configurez le menu, ses sous-menus et les langues proposées.</p></div><button class="button button-primary" data-action="start-simulation">▷ Lancer une simulation</button></section>
     <div class="notice notice-warn"><span class="notice-icon">!</span><div><strong>Routage fictif</strong><p>Les transferts affichent une confirmation de test seulement. Aucun numéro, trunk SIP ou agent téléphonique n’est configuré.</p></div></div>
-    <section class="panel template-panel"><div class="panel-heading"><div><h2>Modèles de parcours</h2><p>${currentTemplateName() ? `Cette structure suit le modèle ${escapeHtml(currentTemplateName())}. ` : ""}Un clic rattache la structure à un modèle et charge son accueil, ses horaires et son menu. Le nom de la structure, les langues, jours fériés, extensions et fichiers audio sont conservés. Textes à faire valider par l’administration.</p></div></div><div class="template-grid">${FLOW_TEMPLATES.map((template) => { const current = template.id === currentOrganization?.templateId; return `<button type="button" class="template-card ${current ? "is-current" : ""}" data-action="apply-template" data-id="${template.id}" ${current ? 'aria-current="true"' : ""}><strong>${escapeHtml(template.name)}</strong><span>${escapeHtml(template.description)}</span>${current ? `<em class="template-current">Modèle actuel</em>` : ""}</button>`; }).join("")}</div></section>
+    ${renderTemplatePanel()}
     <div class="flow-layout">
       <section class="panel flow-editor"><div class="panel-heading"><div><h2>Configuration du menu</h2><p>3 choix, un niveau de sous-menu au maximum, et une sortie agent dédiée</p></div><span class="subtle-badge">${state.config.languages.length > 1 ? `${state.config.languages.length} langues` : "Français"}</span></div>
         <form id="flow-form" class="form-stack">
           <label>Nom de l’organisation<input name="organization" required maxlength="80" value="${escapeAttr(state.config.organization)}"></label>
           <label>Message d’accueil<textarea name="greeting" required maxlength="240" rows="3">${escapeHtml(state.config.greeting)}</textarea><span class="field-hint">Court et clair · ${state.config.greeting.length}/240 caractères</span></label>
-          <div class="service-list">${state.config.services.map(serviceEditor).join("")}<div class="service-row"><span class="keycap agent-key">0</span><div class="service-fixed"><strong>Parler à un agent</strong><small>Sortie humaine toujours affichée · transfert simulé</small></div><span class="always-on">TOUJOURS ACTIF</span></div></div>
+          ${renderMenuEditor(state.config.services)}
           <div class="form-actions"><span class="field-hint">Aucun contenu sensible ou médical dans le menu.</span><button class="button button-primary" type="submit">Enregistrer le parcours</button></div>
         </form>
       </section>
@@ -659,8 +665,23 @@ function renderCallbackTable(items) {
   return `<div class="table-scroll"><table><thead><tr><th>Numéro de rappel</th><th>Motif choisi</th><th>Reçu le</th><th>Statut</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>${items.map((item) => `<tr><td class="phone-cell">${escapeHtml(item.phone)}</td><td>${escapeHtml(reasonLabel(item.reason))}</td><td>${formatDate(item.createdAt)}</td><td><span class="callback-status ${item.status}">${item.status === "pending" ? "À traiter" : "Terminée"}</span></td><td class="table-actions">${item.status === "pending" ? `<button class="small-action" data-action="complete-callback" data-id="${escapeAttr(item.id)}">Marquer terminée</button>` : ""}<button class="delete-action" data-action="delete-callback" data-id="${escapeAttr(item.id)}" aria-label="Supprimer la demande de rappel">×</button></td></tr>`).join("")}</tbody></table></div>`;
 }
 
+/** Modèles actifs, groupés par type ; un clic rattache la structure affichée. */
+function renderTemplatePanel() {
+  const linked = currentOrganization?.template;
+  const groups = groupTemplates(templates.filter((template) => template.active));
+  const intro = linked
+    ? `Cette structure suit le modèle ${escapeHtml(linked.name)} (${escapeHtml(categoryLabel(linked.category))})${linked.active ? "" : " ; ce modèle est désactivé et n’est plus proposé aux autres structures"}. `
+    : "";
+  const manage = session?.user.role === "super_admin" ? `<button type="button" class="small-action" data-page-link="modeles">Gérer les modèles</button>` : "";
+  return `<section class="panel template-panel"><div class="panel-heading"><div><h2>Modèles de parcours</h2><p>${intro}Un clic rattache la structure à un modèle et charge son accueil, ses horaires et son menu. Le nom de la structure, les langues, jours fériés, extensions et fichiers audio sont conservés. Textes à faire valider par l’administration.</p></div>${manage}</div>
+    ${groups.length ? groups.map((group) => `<div class="template-group-block"><h3 class="template-group-title">${escapeHtml(group.label)}</h3><div class="template-grid">${group.templates.map((template) => {
+      const current = template.id === currentOrganization?.templateId;
+      return `<button type="button" class="template-card ${current ? "is-current" : ""}" data-action="apply-template" data-id="${escapeAttr(template.id)}" ${current ? 'aria-current="true"' : ""} ${canDo("config:write") ? "" : "disabled"}><strong>${escapeHtml(template.name)}</strong><span>${escapeHtml(template.description)}</span>${current ? `<em class="template-current">Modèle actuel</em>` : ""}</button>`;
+    }).join("")}</div></div>`).join("") : emptyState("Aucun modèle actif", "Un super-administrateur peut en créer depuis la page Modèles de parcours.")}</section>`;
+}
+
 function currentTemplateName() {
-  return FLOW_TEMPLATES.find((template) => template.id === currentOrganization?.templateId)?.name ?? "";
+  return currentOrganization?.template?.name ?? "";
 }
 
 async function applyOrganizationTemplate(template) {
@@ -687,6 +708,7 @@ function handleClick(event) {
   if (action === "logout") return void logout();
   if (action === "retry-boot") return void boot();
   if (adminPages.actions.includes(action)) return void adminPages.handleClick(action, button);
+  if (templatePages.actions.includes(action)) return void templatePages.handleClick(action, button);
   if (action === "start-simulation") startSimulator();
   if (action === "cancel-endpoint-edit") {
     editingEndpointId = null;
@@ -731,7 +753,7 @@ function handleClick(event) {
     downloadText(buildCallsCsv(state, new Date(), reportDays), `svi-appels-${reportDays}j.csv`, "text/csv");
   }
   if (action === "apply-template") {
-    const template = FLOW_TEMPLATES.find((item) => item.id === id);
+    const template = templates.find((item) => item.id === id);
     if (template && window.confirm(`Rattacher cette structure au modèle « ${template.name} » ? L’accueil, les horaires et le menu seront remplacés ; le nom de la structure, les langues, jours fériés, extensions et fichiers audio sont conservés.`)) {
       void applyOrganizationTemplate(template);
     }
@@ -808,6 +830,11 @@ function handleClick(event) {
 function handleSubmit(event) {
   const form = event.target;
   const data = new FormData(form);
+  if (templatePages.forms.includes(form.id)) {
+    event.preventDefault();
+    void templatePages.handleSubmit(form, data);
+    return;
+  }
   if (adminPages.forms.includes(form.id)) {
     event.preventDefault();
     void adminPages.handleSubmit(form, data);
@@ -828,20 +855,7 @@ function handleSubmit(event) {
     attempt("Parcours vocal enregistré.", () => updateFlowConfig(state, {
       organization: data.get("organization"),
       greeting: data.get("greeting"),
-      services: MENU_KEYS.map((key) => ({
-        key,
-        label: data.get(`label-${key}`),
-        destination: data.get(`destination-${key}`),
-        action: data.get(`action-${key}`),
-        message: data.get(`message-${key}`),
-        children: MENU_KEYS.map((childKey) => ({
-          key: childKey,
-          label: data.get(`child-${key}-${childKey}-label`),
-          destination: data.get(`child-${key}-${childKey}-destination`),
-          action: data.get(`child-${key}-${childKey}-action`),
-          message: data.get(`child-${key}-${childKey}-message`),
-        })),
-      })),
+      services: readMenuForm(data),
     }));
   }
   if (form.id === "languages-form") {
@@ -935,12 +949,7 @@ function handleChange(event) {
   if (target.matches("#endpoint-form [name=type]")) {
     document.querySelector(".analog-fields")?.classList.toggle("hidden", target.value !== "analog");
   }
-  if (target.matches("[data-option-action]")) {
-    const scope = target.closest(target.dataset.optionAction === "child" ? ".child-editor" : ".service-editor");
-    const body = scope?.querySelector(":scope > .option-body");
-    body?.querySelector(":scope > .message-field")?.classList.toggle("hidden", target.value !== "information");
-    body?.querySelector(":scope > .children-editor")?.classList.toggle("hidden", target.value !== "sousmenu");
-  }
+  if (target.matches("[data-option-action]")) syncMenuAction(target);
   if (target.matches("#report-period")) {
     reportDays = Number(target.value);
     render();

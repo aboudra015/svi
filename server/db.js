@@ -1,4 +1,5 @@
 import pg from "pg";
+import { FLOW_TEMPLATES } from "../src/templates.js";
 
 /**
  * Migrations numérotées, appliquées une seule fois dans une transaction.
@@ -105,6 +106,37 @@ const MIGRATIONS = [
       alter table organizations add column template_id text;
     `,
   },
+  {
+    version: 3,
+    name: "modèles de parcours en base, par type",
+    sql: `
+      create table flow_templates (
+        id text primary key,
+        name text not null,
+        category text not null check (category in ('sante', 'administratif', 'etat_civil')),
+        description text not null default '',
+        config jsonb not null,
+        active boolean not null default true,
+        builtin boolean not null default false,
+        created_at timestamptz not null default now(),
+        updated_at timestamptz not null default now()
+      );
+      create unique index flow_templates_name_idx on flow_templates (lower(name));
+    `,
+    async run(client) {
+      for (const template of FLOW_TEMPLATES) {
+        await client.query(
+          `insert into flow_templates (id, name, category, description, config, builtin)
+           values ($1, $2, $3, $4, $5, true) on conflict (id) do nothing`,
+          [template.id, template.name, template.category, template.description, template.config],
+        );
+      }
+      await client.query(`update organizations set template_id = null
+        where template_id is not null and template_id not in (select id from flow_templates)`);
+      await client.query(`alter table organizations add constraint organizations_template_fk
+        foreign key (template_id) references flow_templates (id)`);
+    },
+  },
 ];
 
 /**
@@ -152,6 +184,7 @@ export async function migrate(pool) {
       await client.query("begin");
       try {
         await client.query(migration.sql);
+        if (migration.run) await migration.run(client);
         await client.query("insert into schema_migrations (version, name) values ($1, $2)", [migration.version, migration.name]);
         await client.query("commit");
       } catch (error) {

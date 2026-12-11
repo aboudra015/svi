@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express from "express";
@@ -11,7 +12,7 @@ import {
   removeAudioAsset,
 } from "../src/domain.js";
 import { ROLES, can, canAssignRole, canManageUser } from "../src/permissions.js";
-import { FLOW_TEMPLATES, applyTemplate } from "../src/templates.js";
+import { applyTemplate, validateTemplateInput } from "../src/templates.js";
 import {
   DUMMY_HASH,
   decrypt,
@@ -248,22 +249,55 @@ export function createApp({ pool, dataKey, setupToken = "", secureCookies = true
   };
   const loginLimiter = rateLimiter({ max: 20, windowMs: 15 * 60_000 });
 
-  /** Vérifie un identifiant de modèle ; "" ou null signifie « parcours vierge ». */
-  function templateIdFrom(value, { allowBlank }) {
-    if ((value === undefined || value === null || value === "") && allowBlank) return null;
-    if (typeof value !== "string" || !FLOW_TEMPLATES.some((template) => template.id === value)) {
-      throw new TypeError("Modèle de parcours inconnu.");
-    }
-    return value;
+  /** Modèle actif désigné par `value`, sinon erreur 400. */
+  async function activeTemplate(value, executor = pool) {
+    if (typeof value !== "string" || !value) throw new TypeError("Choisissez un modèle de parcours.");
+    const { rows } = await executor.query("select * from flow_templates where id = $1 and active", [value]);
+    if (!rows[0]) throw new TypeError("Modèle de parcours inconnu ou désactivé.");
+    return rows[0];
   }
 
   /** Applique un modèle à une configuration en gardant le nom prononcé de la structure. */
-  function configFromTemplate(baseConfig, templateId, spokenName) {
+  function configFromTemplate(baseConfig, template, spokenName) {
     const state = { config: structuredClone(baseConfig) };
-    applyTemplate(state, templateId);
+    applyTemplate(state, template);
     state.config.organization = spokenName;
     return state.config;
   }
+
+  /** Remplace le parcours d'une structure (verrouillée par l'appelant) par celui du modèle. */
+  async function applyTemplateToOrganization(client, organization, template) {
+    const spokenName = organization.config?.organization || organization.name.slice(0, 80);
+    const normalized = normalizeState({
+      config: configFromTemplate(organization.config, template, spokenName),
+      endpoints: organization.endpoints,
+      audioAssets: await audioMetas(organization.id, client),
+    });
+    await client.query(
+      "update organizations set config = $2, template_id = $3, updated_at = now() where id = $1",
+      [organization.id, normalized.config, template.id],
+    );
+    return normalized;
+  }
+
+  /** Nom, type et état du modèle suivi par une structure (null sans modèle). */
+  async function linkedTemplate(templateId) {
+    if (!templateId) return null;
+    const { rows } = await pool.query("select id, name, category, active from flow_templates where id = $1", [templateId]);
+    return rows[0] ?? null;
+  }
+
+  const templateJson = (row) => ({
+    id: row.id,
+    name: row.name,
+    category: row.category,
+    description: row.description,
+    config: row.config,
+    active: row.active,
+    builtin: row.builtin,
+    updatedAt: row.updated_at.toISOString(),
+    ...(row.structures === undefined ? {} : { structures: row.structures }),
+  });
 
   async function loadOrganization(orgId, executor = pool) {
     const { rows } = await executor.query("select * from organizations where id = $1", [orgId]);
@@ -426,11 +460,13 @@ export function createApp({ pool, dataKey, setupToken = "", secureCookies = true
   api.post("/orgs", requireAuth, requireReady, requireCap("orgs:manage"), async (req, res) => {
     const name = cleanName(req.body?.name, 120);
     if (name.length < 2) throw new TypeError("Le nom de la structure doit contenir au moins 2 caractères.");
-    const templateId = templateIdFrom(req.body?.templateId, { allowBlank: true });
+    const blank = req.body?.templateId === undefined || req.body?.templateId === null || req.body?.templateId === "";
+    const template = blank ? null : await activeTemplate(req.body.templateId);
+    const templateId = template?.id ?? null;
     const state = createInitialState();
     state.config.organization = name.slice(0, 80);
-    const config = templateId
-      ? normalizeState({ config: configFromTemplate(state.config, templateId, state.config.organization) }).config
+    const config = template
+      ? normalizeState({ config: configFromTemplate(state.config, template, state.config.organization) }).config
       : state.config;
     try {
       const { rows } = await pool.query(
@@ -472,7 +508,13 @@ export function createApp({ pool, dataKey, setupToken = "", secureCookies = true
     const organization = await loadOrganization(orgId);
     const canReadOrg = can(req.user, "org:read", orgId);
     const body = {
-      organization: { id: organization.id, name: organization.name, active: organization.active, templateId: organization.template_id },
+      organization: {
+        id: organization.id,
+        name: organization.name,
+        active: organization.active,
+        templateId: organization.template_id,
+        template: await linkedTemplate(organization.template_id),
+      },
       config: organization.config,
       endpoints: canReadOrg ? organization.endpoints : [],
       audioAssets: canReadOrg ? await audioMetas(orgId) : [],
@@ -519,25 +561,80 @@ export function createApp({ pool, dataKey, setupToken = "", secureCookies = true
 
   api.post("/orgs/:orgId/template", requireAuth, requireReady, requireCap("config:write"), async (req, res) => {
     const orgId = req.params.orgId;
-    const templateId = templateIdFrom(req.body?.templateId, { allowBlank: false });
     const result = await transaction(pool, async (client) => {
+      const template = await activeTemplate(req.body?.templateId, client);
       const { rows } = await client.query("select * from organizations where id = $1 for update", [orgId]);
-      const organization = rows[0];
-      if (!organization) throw new HttpError(404, "Structure introuvable.");
-      const spokenName = organization.config?.organization || organization.name.slice(0, 80);
-      const normalized = normalizeState({
-        config: configFromTemplate(organization.config, templateId, spokenName),
-        endpoints: organization.endpoints,
-        audioAssets: await audioMetas(orgId, client),
-      });
-      await client.query(
-        "update organizations set config = $2, template_id = $3, updated_at = now() where id = $1",
-        [orgId, normalized.config, templateId],
-      );
-      return normalized;
+      if (!rows[0]) throw new HttpError(404, "Structure introuvable.");
+      return { template, normalized: await applyTemplateToOrganization(client, rows[0], template) };
     });
-    await audit(req, "org.template", orgId, { templateId });
-    res.json({ templateId, config: result.config, endpoints: result.endpoints });
+    await audit(req, "org.template", orgId, { templateId: result.template.id, name: result.template.name });
+    res.json({ templateId: result.template.id, config: result.normalized.config, endpoints: result.normalized.endpoints });
+  });
+
+  /* ---- Modèles de parcours ---- */
+  api.get("/templates", requireAuth, requireReady, async (req, res) => {
+    const all = req.user.role === "super_admin";
+    const { rows } = await pool.query(`
+      select t.*${all ? ", (select count(*) from organizations o where o.template_id = t.id)::int as structures" : ""}
+      from flow_templates t ${all ? "" : "where t.active"} order by lower(t.name)`);
+    res.json({ templates: rows.map(templateJson) });
+  });
+
+  api.post("/templates", requireAuth, requireReady, requireCap("templates:manage"), async (req, res) => {
+    const input = validateTemplateInput(req.body);
+    const slug = input.name.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "modele";
+    const id = `${slug}-${crypto.randomBytes(3).toString("hex")}`;
+    try {
+      const { rows } = await pool.query(
+        `insert into flow_templates (id, name, category, description, config) values ($1, $2, $3, $4, $5)
+         returning *, 0 as structures`,
+        [id, input.name, input.category, input.description, input.config],
+      );
+      await audit(req, "template.created", null, { templateId: id, name: input.name });
+      res.status(201).json({ template: templateJson(rows[0]) });
+    } catch (error) {
+      if (error.code === "23505") throw new HttpError(409, "Un modèle porte déjà ce nom.");
+      throw error;
+    }
+  });
+
+  api.patch("/templates/:templateId", requireAuth, requireReady, requireCap("templates:manage"), async (req, res) => {
+    const { rows: found } = await pool.query("select * from flow_templates where id = $1", [req.params.templateId]);
+    const current = found[0];
+    if (!current) throw new HttpError(404, "Modèle introuvable.");
+    const body = req.body ?? {};
+    const input = validateTemplateInput({
+      name: body.name ?? current.name,
+      category: body.category ?? current.category,
+      description: body.description ?? current.description,
+      config: body.config ?? current.config,
+    });
+    const active = body.active === undefined ? current.active : Boolean(body.active);
+    try {
+      const { rows } = await pool.query(
+        `update flow_templates set name = $2, category = $3, description = $4, config = $5, active = $6, updated_at = now()
+         where id = $1 returning *, (select count(*) from organizations o where o.template_id = flow_templates.id)::int as structures`,
+        [current.id, input.name, input.category, input.description, input.config, active],
+      );
+      const action = active === current.active ? "template.updated" : active ? "template.enabled" : "template.disabled";
+      await audit(req, action, null, { templateId: current.id, name: input.name });
+      res.json({ template: templateJson(rows[0]) });
+    } catch (error) {
+      if (error.code === "23505") throw new HttpError(409, "Un modèle porte déjà ce nom.");
+      throw error;
+    }
+  });
+
+  api.post("/templates/:templateId/apply-linked", requireAuth, requireReady, requireCap("templates:manage"), async (req, res) => {
+    const updated = await transaction(pool, async (client) => {
+      const template = await activeTemplate(req.params.templateId, client);
+      const { rows } = await client.query("select * from organizations where template_id = $1 order by id for update", [template.id]);
+      for (const organization of rows) await applyTemplateToOrganization(client, organization, template);
+      return { template, count: rows.length };
+    });
+    await audit(req, "template.applied_linked", null, { templateId: updated.template.id, name: updated.template.name, structures: updated.count });
+    res.json({ updated: updated.count });
   });
 
   api.post("/orgs/:orgId/calls", requireAuth, requireReady, requireCap("calls:write"), async (req, res) => {

@@ -1,6 +1,6 @@
 import { api } from "./api.js";
 import { ORG_ROLES, ROLE_LABELS } from "./permissions.js";
-import { FLOW_TEMPLATES } from "./templates.js";
+import { groupTemplates } from "./templates.js";
 import { emptyState, escapeAttr, escapeHtml, formatDateTime, generatePassword, showToast } from "./ui.js";
 
 /**
@@ -21,6 +21,11 @@ const AUDIT_LABELS = {
   "org.created": "Structure créée",
   "org.updated": "Structure modifiée",
   "org.template": "Modèle de parcours appliqué",
+  "template.created": "Modèle créé",
+  "template.updated": "Modèle modifié",
+  "template.disabled": "Modèle désactivé",
+  "template.enabled": "Modèle réactivé",
+  "template.applied_linked": "Structures mises à jour depuis un modèle",
   "user.created": "Compte créé",
   "user.updated": "Compte modifié",
   "config.updated": "Parcours ou réglages enregistrés",
@@ -70,8 +75,14 @@ export function createAdminPages(ctx) {
         ${cache.orgs.length ? `<div class="table-scroll"><table><thead><tr><th>Structure</th><th>Modèle</th><th>Comptes</th><th>Appels (30 j)</th><th>Rappels en attente</th><th>État</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>${cache.orgs.map((org) => `<tr class="${org.id === current ? "row-current" : ""}"><td><strong>${escapeHtml(org.name)}</strong>${org.id === current ? ` <span class="subtle-badge">affichée</span>` : ""}</td><td><select class="table-select" data-template-org="${escapeAttr(org.id)}" aria-label="Modèle de parcours de ${escapeAttr(org.name)}">${org.template_id ? "" : `<option value="" selected>Aucun</option>`}${templateOptions(org.template_id)}</select></td><td>${org.users}</td><td>${org.calls}</td><td>${org.pending_callbacks}</td><td><span class="state-pill ${org.active ? "on" : "off"}">${org.active ? "Active" : "Désactivée"}</span></td><td class="table-actions"><button class="small-action" data-action="org-open" data-id="${escapeAttr(org.id)}" ${org.active ? "" : "disabled"}>Ouvrir</button><button class="small-action" data-action="org-rename" data-id="${escapeAttr(org.id)}">Renommer</button><button class="small-action ${org.active ? "danger-text" : ""}" data-action="org-toggle" data-id="${escapeAttr(org.id)}">${org.active ? "Désactiver" : "Réactiver"}</button></td></tr>`).join("")}</tbody></table></div>` : emptyState("Aucune structure", "Créez la première structure ci-dessus.")}</section>`;
   }
 
+  /** Modèles actifs groupés par type ; un modèle désactivé encore suivi reste affiché, non choisissable. */
   function templateOptions(selectedId) {
-    return FLOW_TEMPLATES.map((template) => `<option value="${escapeAttr(template.id)}" ${template.id === selectedId ? "selected" : ""}>${escapeHtml(template.name)}</option>`).join("");
+    const all = ctx.templates();
+    const selected = all.find((template) => template.id === selectedId);
+    const retired = selected && !selected.active
+      ? `<option value="${escapeAttr(selected.id)}" selected disabled>${escapeHtml(selected.name)} (désactivé)</option>`
+      : "";
+    return retired + groupTemplates(all.filter((template) => template.active)).map((group) => `<optgroup label="${escapeAttr(group.label)}">${group.templates.map((template) => `<option value="${escapeAttr(template.id)}" ${template.id === selectedId ? "selected" : ""}>${escapeHtml(template.name)}</option>`).join("")}</optgroup>`).join("");
   }
 
   /* ---------------- Utilisateurs ---------------- */
@@ -160,6 +171,7 @@ export function createAdminPages(ctx) {
     if (details.role) parts.push(ROLE_LABELS[details.role] ?? details.role);
     if (details.name) parts.push(details.name);
     if (details.fileName) parts.push(details.fileName);
+    if (typeof details.structures === "number") parts.push(`${details.structures} structure${details.structures > 1 ? "s" : ""}`);
     if (details.status) parts.push(details.status === "completed" ? "terminé" : "à traiter");
     if (details.active === false) parts.push("désactivé");
     if (details.passwordReset) parts.push("mot de passe réinitialisé");
@@ -261,7 +273,7 @@ export function createAdminPages(ctx) {
         const { organization } = await api.post("/api/orgs", { name: data.get("name"), templateId: choice === "__blank" ? null : choice });
         invalidate();
         await ctx.reloadSession();
-        const template = FLOW_TEMPLATES.find((item) => item.id === organization.template_id);
+        const template = ctx.templates().find((item) => item.id === organization.template_id);
         showToast(template ? `Structure « ${organization.name} » créée avec le modèle ${template.name}.` : `Structure « ${organization.name} » créée.`);
       }
       if (form.id === "user-create-form") {
@@ -300,7 +312,7 @@ export function createAdminPages(ctx) {
   async function handleChange(target) {
     if (target.dataset.templateOrg) {
       const org = cache.orgs?.find((item) => item.id === target.dataset.templateOrg);
-      const template = FLOW_TEMPLATES.find((item) => item.id === target.value);
+      const template = ctx.templates().find((item) => item.id === target.value && item.active);
       if (!org || !template) return;
       if (!globalThis.confirm(`Rattacher « ${org.name} » au modèle ${template.name} ? L’accueil, les horaires et le menu de son parcours seront remplacés ; ses langues, extensions, fichiers audio et statistiques sont conservés.`)) {
         target.value = org.template_id ?? "";
