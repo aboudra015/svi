@@ -33,6 +33,8 @@ Service web Node.js (20 ou plus) et base PostgreSQL. Les migrations s’applique
 | Variable | Rôle |
 |---|---|
 | `DATABASE_URL` | Connexion PostgreSQL (obligatoire). |
+| `SVI_DATABASE_NAME` | Facultatif : base à utiliser à la place de celle de `DATABASE_URL` (instance partagée, URL collée telle quelle). |
+| `SVI_CREATE_DATABASE` | Facultatif : `1` pour créer cette base si elle n’existe pas. |
 | `SVI_DATA_KEY` | Clé de chiffrement : 32 octets en base64, par exemple `openssl rand -base64 32` (obligatoire, à conserver : sans elle les numéros chiffrés sont illisibles). |
 | `SVI_SETUP_TOKEN` | Jeton à usage unique : à la première ouverture, il permet de créer le super-administrateur. Inutile ensuite. |
 | `PORT` | Fourni par l’hébergeur. |

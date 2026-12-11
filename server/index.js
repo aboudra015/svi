@@ -8,6 +8,8 @@ import { loadDataKey } from "./security.js";
  * - SVI_DATA_KEY     : clé de chiffrement AES-256, 32 octets en base64 (obligatoire) ;
  * - SVI_SETUP_TOKEN  : jeton à usage unique pour créer le premier super-administrateur (facultatif) ;
  * - PORT             : port d'écoute (Render le fournit) ;
+ * - SVI_DATABASE_NAME : nom de la base à utiliser à la place de celle de DATABASE_URL
+ *   (permet de coller tel quel l'URL d'une instance partagée) ;
  * - SVI_CREATE_DATABASE=1 : crée la base de DATABASE_URL si elle n'existe pas (instance partagée) ;
  * - SVI_INSECURE_COOKIES=1 : uniquement en développement local sans HTTPS.
  */
@@ -17,8 +19,10 @@ if (required.length) {
   process.exit(1);
 }
 
-if (process.env.SVI_CREATE_DATABASE === "1") await ensureDatabase(process.env.DATABASE_URL);
-const pool = createPool(process.env.DATABASE_URL);
+const databaseUrl = new URL(process.env.DATABASE_URL);
+if (process.env.SVI_DATABASE_NAME) databaseUrl.pathname = `/${process.env.SVI_DATABASE_NAME}`;
+if (process.env.SVI_CREATE_DATABASE === "1") await ensureDatabase(databaseUrl.toString());
+const pool = createPool(databaseUrl.toString());
 await migrate(pool);
 await purgeExpired(pool);
 setInterval(() => purgeExpired(pool).catch((error) => console.error("Purge impossible", error)), 60 * 60 * 1000).unref();
