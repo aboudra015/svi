@@ -15,6 +15,7 @@ export const MAX_HOLIDAYS = 60;
 
 export const DEFAULT_MALI_HOLIDAYS = Object.freeze([
   { kind: "fixed", date: "01-01", label: "Jour de l’An" },
+  { kind: "fixed", date: "01-14", label: "Journée de la Souveraineté retrouvée" },
   { kind: "fixed", date: "01-20", label: "Fête de l’Armée" },
   { kind: "fixed", date: "03-26", label: "Journée des Martyrs" },
   { kind: "easter-monday", date: "", label: "Lundi de Pâques" },
@@ -22,6 +23,13 @@ export const DEFAULT_MALI_HOLIDAYS = Object.freeze([
   { kind: "fixed", date: "05-25", label: "Journée de l’Afrique" },
   { kind: "fixed", date: "09-22", label: "Fête de l’Indépendance" },
   { kind: "fixed", date: "12-25", label: "Noël" },
+  // Fêtes musulmanes 2027 : dates prévisionnelles (calendrier lunaire), à confirmer
+  // par l'annonce officielle et à mettre à jour chaque année.
+  { kind: "date", date: "2027-03-06", label: "Nuit du Destin (prévision, à confirmer)" },
+  { kind: "date", date: "2027-03-09", label: "Korité (prévision, à confirmer)" },
+  { kind: "date", date: "2027-05-17", label: "Tabaski (prévision, à confirmer)" },
+  { kind: "date", date: "2027-08-15", label: "Maouloud (prévision, à confirmer)" },
+  { kind: "date", date: "2027-08-22", label: "Baptême du Prophète (prévision, à confirmer)" },
 ]);
 
 /** Dimanche de Pâques (calendrier grégorien, algorithme de Meeus/Jones/Butcher). */
