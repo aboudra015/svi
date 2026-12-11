@@ -1,5 +1,5 @@
 import { createApp } from "./app.js";
-import { createPool, migrate, purgeExpired } from "./db.js";
+import { createPool, ensureDatabase, migrate, purgeExpired } from "./db.js";
 import { loadDataKey } from "./security.js";
 
 /**
@@ -8,6 +8,7 @@ import { loadDataKey } from "./security.js";
  * - SVI_DATA_KEY     : clé de chiffrement AES-256, 32 octets en base64 (obligatoire) ;
  * - SVI_SETUP_TOKEN  : jeton à usage unique pour créer le premier super-administrateur (facultatif) ;
  * - PORT             : port d'écoute (Render le fournit) ;
+ * - SVI_CREATE_DATABASE=1 : crée la base de DATABASE_URL si elle n'existe pas (instance partagée) ;
  * - SVI_INSECURE_COOKIES=1 : uniquement en développement local sans HTTPS.
  */
 const required = ["DATABASE_URL", "SVI_DATA_KEY"].filter((name) => !process.env[name]);
@@ -16,6 +17,7 @@ if (required.length) {
   process.exit(1);
 }
 
+if (process.env.SVI_CREATE_DATABASE === "1") await ensureDatabase(process.env.DATABASE_URL);
 const pool = createPool(process.env.DATABASE_URL);
 await migrate(pool);
 await purgeExpired(pool);

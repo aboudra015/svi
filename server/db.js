@@ -100,6 +100,28 @@ const MIGRATIONS = [
   },
 ];
 
+/**
+ * Crée la base indiquée dans l'URL si elle n'existe pas (SVI_CREATE_DATABASE=1).
+ * Utile quand le SVI partage une instance PostgreSQL avec un autre projet : il y dispose
+ * de sa propre base, séparée des autres.
+ */
+export async function ensureDatabase(connectionString) {
+  const url = new URL(connectionString);
+  const name = decodeURIComponent(url.pathname.replace(/^\//, ""));
+  if (!/^[a-z_][a-z0-9_]{0,62}$/.test(name)) throw new Error("Nom de base invalide dans DATABASE_URL.");
+  url.pathname = "/postgres";
+  const admin = createPool(url.toString());
+  try {
+    const { rows } = await admin.query("select 1 from pg_database where datname = $1", [name]);
+    if (!rows.length) {
+      await admin.query(`create database "${name}"`);
+      console.log(`Base ${name} créée.`);
+    }
+  } finally {
+    await admin.end();
+  }
+}
+
 export function createPool(connectionString) {
   const ssl = /sslmode=require/.test(connectionString) || process.env.PGSSL === "require"
     ? { rejectUnauthorized: false }
