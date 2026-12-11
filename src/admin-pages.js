@@ -1,5 +1,6 @@
 import { api } from "./api.js";
 import { ORG_ROLES, ROLE_LABELS } from "./permissions.js";
+import { FLOW_TEMPLATES } from "./templates.js";
 import { emptyState, escapeAttr, escapeHtml, formatDateTime, generatePassword, showToast } from "./ui.js";
 
 /**
@@ -19,6 +20,7 @@ const AUDIT_LABELS = {
   "auth.totp_disabled": "Double authentification désactivée",
   "org.created": "Structure créée",
   "org.updated": "Structure modifiée",
+  "org.template": "Modèle de parcours appliqué",
   "user.created": "Compte créé",
   "user.updated": "Compte modifié",
   "config.updated": "Parcours ou réglages enregistrés",
@@ -62,10 +64,14 @@ export function createAdminPages(ctx) {
     }
     const current = ctx.organizationId();
     return `${pageHeading("Structures", "Chaque administration dispose de son propre parcours, de ses comptes et de ses statistiques.")}
-      <section class="panel"><div class="panel-heading"><div><h2>Ajouter une structure</h2><p>Mairie, centre d’état civil, caisse sociale… Le parcours par défaut est créé ; choisissez ensuite un modèle.</p></div></div>
-        <form id="org-create-form" class="inline-form"><label>Nom de la structure<input name="name" required minlength="2" maxlength="120" placeholder="Mairie de la Commune III"></label><button class="button button-primary" type="submit">Créer la structure</button></form></section>
+      <section class="panel"><div class="panel-heading"><div><h2>Ajouter une structure</h2><p>Rattachez-la à un modèle : son parcours (accueil, horaires, menu) est prêt dès la création, à son nom. Textes à faire valider par l’administration.</p></div></div>
+        <form id="org-create-form" class="inline-form org-form"><label>Nom de la structure<input name="name" required minlength="2" maxlength="120" placeholder="Mairie de la Commune III"></label><label>Modèle de parcours<select name="templateId" required><option value="" disabled selected>Choisir un modèle</option>${templateOptions(null)}<option value="__blank">Parcours vierge</option></select></label><button class="button button-primary" type="submit">Créer la structure</button></form></section>
       <section class="panel"><div class="panel-heading"><div><h2>Structures <span class="count-chip">${cache.orgs.length}</span></h2><p>Ouvrez une structure pour voir et modifier son parcours, ses rappels et ses rapports.</p></div></div>
-        ${cache.orgs.length ? `<div class="table-scroll"><table><thead><tr><th>Structure</th><th>Comptes</th><th>Appels (30 j)</th><th>Rappels en attente</th><th>État</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>${cache.orgs.map((org) => `<tr class="${org.id === current ? "row-current" : ""}"><td><strong>${escapeHtml(org.name)}</strong>${org.id === current ? ` <span class="subtle-badge">affichée</span>` : ""}</td><td>${org.users}</td><td>${org.calls}</td><td>${org.pending_callbacks}</td><td><span class="state-pill ${org.active ? "on" : "off"}">${org.active ? "Active" : "Désactivée"}</span></td><td class="table-actions"><button class="small-action" data-action="org-open" data-id="${escapeAttr(org.id)}" ${org.active ? "" : "disabled"}>Ouvrir</button><button class="small-action" data-action="org-rename" data-id="${escapeAttr(org.id)}">Renommer</button><button class="small-action ${org.active ? "danger-text" : ""}" data-action="org-toggle" data-id="${escapeAttr(org.id)}">${org.active ? "Désactiver" : "Réactiver"}</button></td></tr>`).join("")}</tbody></table></div>` : emptyState("Aucune structure", "Créez la première structure ci-dessus.")}</section>`;
+        ${cache.orgs.length ? `<div class="table-scroll"><table><thead><tr><th>Structure</th><th>Modèle</th><th>Comptes</th><th>Appels (30 j)</th><th>Rappels en attente</th><th>État</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>${cache.orgs.map((org) => `<tr class="${org.id === current ? "row-current" : ""}"><td><strong>${escapeHtml(org.name)}</strong>${org.id === current ? ` <span class="subtle-badge">affichée</span>` : ""}</td><td><select class="table-select" data-template-org="${escapeAttr(org.id)}" aria-label="Modèle de parcours de ${escapeAttr(org.name)}">${org.template_id ? "" : `<option value="" selected>Aucun</option>`}${templateOptions(org.template_id)}</select></td><td>${org.users}</td><td>${org.calls}</td><td>${org.pending_callbacks}</td><td><span class="state-pill ${org.active ? "on" : "off"}">${org.active ? "Active" : "Désactivée"}</span></td><td class="table-actions"><button class="small-action" data-action="org-open" data-id="${escapeAttr(org.id)}" ${org.active ? "" : "disabled"}>Ouvrir</button><button class="small-action" data-action="org-rename" data-id="${escapeAttr(org.id)}">Renommer</button><button class="small-action ${org.active ? "danger-text" : ""}" data-action="org-toggle" data-id="${escapeAttr(org.id)}">${org.active ? "Désactiver" : "Réactiver"}</button></td></tr>`).join("")}</tbody></table></div>` : emptyState("Aucune structure", "Créez la première structure ci-dessus.")}</section>`;
+  }
+
+  function templateOptions(selectedId) {
+    return FLOW_TEMPLATES.map((template) => `<option value="${escapeAttr(template.id)}" ${template.id === selectedId ? "selected" : ""}>${escapeHtml(template.name)}</option>`).join("");
   }
 
   /* ---------------- Utilisateurs ---------------- */
@@ -251,10 +257,12 @@ export function createAdminPages(ctx) {
   async function handleSubmit(form, data) {
     try {
       if (form.id === "org-create-form") {
-        const { organization } = await api.post("/api/orgs", { name: data.get("name") });
+        const choice = data.get("templateId");
+        const { organization } = await api.post("/api/orgs", { name: data.get("name"), templateId: choice === "__blank" ? null : choice });
         invalidate();
         await ctx.reloadSession();
-        showToast(`Structure « ${organization.name} » créée.`);
+        const template = FLOW_TEMPLATES.find((item) => item.id === organization.template_id);
+        showToast(template ? `Structure « ${organization.name} » créée avec le modèle ${template.name}.` : `Structure « ${organization.name} » créée.`);
       }
       if (form.id === "user-create-form") {
         const scope = usersScope();
@@ -290,6 +298,26 @@ export function createAdminPages(ctx) {
   }
 
   async function handleChange(target) {
+    if (target.dataset.templateOrg) {
+      const org = cache.orgs?.find((item) => item.id === target.dataset.templateOrg);
+      const template = FLOW_TEMPLATES.find((item) => item.id === target.value);
+      if (!org || !template) return;
+      if (!globalThis.confirm(`Rattacher « ${org.name} » au modèle ${template.name} ? L’accueil, les horaires et le menu de son parcours seront remplacés ; ses langues, extensions, fichiers audio et statistiques sont conservés.`)) {
+        target.value = org.template_id ?? "";
+        return;
+      }
+      try {
+        await api.post(`/api/orgs/${encodeURIComponent(org.id)}/template`, { templateId: template.id });
+        org.template_id = template.id;
+        if (org.id === ctx.organizationId()) await ctx.reloadOrganization();
+        showToast(`« ${org.name} » suit maintenant le modèle ${template.name}.`);
+      } catch (error) {
+        target.value = org.template_id ?? "";
+        showToast(error.message, "error");
+      }
+      ctx.refresh();
+      return;
+    }
     if (target.id === "users-scope") {
       cache.usersScope = target.value === "__super" ? null : target.value;
       ctx.refresh();
