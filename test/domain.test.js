@@ -8,13 +8,21 @@ import {
   buildConfigurationExport,
   buildEndpointExport,
   createInitialState,
+  detectAudioSignature,
   getMetrics,
+  isOpenAt,
+  localDateKey,
+  normalizePhone,
   normalizeState,
+  outcomeForAction,
+  purgeExpired,
   removeAudioAsset,
   removeEndpoint,
   recordCall,
   updateEndpoint,
   updateCallbackStatus,
+  updateFlowConfig,
+  updateOpeningHours,
   validateAudioFile,
   validatePhone,
 } from "../src/domain.js";
@@ -186,4 +194,151 @@ test("normalization drops invalid endpoints and prompt links to missing local me
   assert.equal(state.config.pbxHost, "");
   assert.equal(state.config.sipPort, 5060);
   assert.equal(state.config.audioPrompts.greeting, null);
+});
+
+const bytes = (...values) => Uint8Array.from(values.flatMap((value) =>
+  typeof value === "string" ? [...value].map((char) => char.charCodeAt(0)) : [value]));
+
+test("audio content is identified from its real signature, not its name or declared type", () => {
+  assert.equal(detectAudioSignature(bytes("RIFF", 0, 0, 0, 0, "WAVE")), "audio/wav");
+  assert.equal(detectAudioSignature(bytes("ID3", 4, 0)), "audio/mpeg");
+  assert.equal(detectAudioSignature(bytes(0xff, 0xfb, 0x90, 0x00)), "audio/mpeg");
+  assert.equal(detectAudioSignature(bytes(0xff, 0xf1, 0x50, 0x80)), "audio/aac");
+  assert.equal(detectAudioSignature(bytes("OggS", 0)), "audio/ogg");
+  assert.equal(detectAudioSignature(bytes(0, 0, 0, 0x20, "ftypM4A ")), "audio/mp4");
+  assert.equal(detectAudioSignature(bytes(0x1a, 0x45, 0xdf, 0xa3)), "audio/webm");
+  assert.equal(detectAudioSignature(bytes("<scr", "ipt>")), null);
+  assert.equal(detectAudioSignature(bytes("MZ", 0x90, 0)), null);
+});
+
+test("an HTML file renamed as .wav is rejected when its header is checked", () => {
+  const disguised = { name: "annonce.wav", type: "text/html", size: 40 };
+  assert.equal(validateAudioFile(disguised), "audio/wav", "extension-only check stays lenient for metadata");
+  assert.throws(() => validateAudioFile(disguised, bytes("<!do", "ctype html>")), /n’est pas un audio/);
+  assert.equal(
+    validateAudioFile({ name: "accueil.mp3", type: "text/html", size: 40 }, bytes("ID3", 4, 0)),
+    "audio/mpeg",
+    "the detected type replaces the declared one",
+  );
+  assert.throws(() => validateAudioFile({ name: "a.wav", type: "audio/wav", size: 0 }, bytes("RIFF")), /10 Mo/);
+});
+
+test("flow configuration refuses blank values instead of saving them empty", () => {
+  const state = createInitialState();
+  const services = state.config.services.map((service) => ({ ...service }));
+  assert.throws(() => updateFlowConfig(state, { organization: "   ", greeting: "Bonjour", services }), /organisation/);
+  assert.throws(() => updateFlowConfig(state, { organization: "Mairie", greeting: "  ", services }), /accueil/);
+  assert.throws(() => updateFlowConfig(state, {
+    organization: "Mairie", greeting: "Bonjour", services: services.map((s) => (s.key === "2" ? { ...s, label: " " } : s)),
+  }), /option 2/);
+  assert.throws(() => updateFlowConfig(state, {
+    organization: "Mairie", greeting: "Bonjour", services: services.map((s) => ({ ...s, action: "paiement" })),
+  }), /Action invalide/);
+  assert.equal(state.config.organization, "Administration centrale", "nothing is applied after a refusal");
+  updateFlowConfig(state, {
+    organization: "  Mairie de Bamako ",
+    greeting: "Bonjour",
+    services: services.map((s) => (s.key === "1" ? { ...s, label: "Paiements", action: "transfert" } : s)),
+  });
+  assert.equal(state.config.organization, "Mairie de Bamako");
+  assert.equal(state.config.services[0].action, "transfert");
+  assert.equal(outcomeForAction(state.config.services[0].action), "transfert_simule");
+});
+
+test("menu actions default by key and survive normalization", () => {
+  const legacy = normalizeState({ config: { services: [{ key: "1", label: "Infos", destination: "Accueil" }] } });
+  assert.deepEqual(legacy.config.services.map((s) => s.action), ["information", "transfert", "rappel"]);
+  const custom = normalizeState({ config: { services: [{ key: "2", label: "Rappel", destination: "Agent", action: "rappel" }] } });
+  assert.equal(custom.config.services[1].action, "rappel");
+  const invalid = normalizeState({ config: { services: [{ key: "3", label: "X", destination: "Y", action: "exec" }] } });
+  assert.equal(invalid.config.services[2].action, "rappel");
+});
+
+test("opening hours drive the out-of-hours path", () => {
+  const config = { openingTime: "08:00", closingTime: "16:30" };
+  assert.equal(isOpenAt(config, new Date(2026, 11, 11, 8, 0)), true, "Friday at opening");
+  assert.equal(isOpenAt(config, new Date(2026, 11, 11, 16, 29)), true);
+  assert.equal(isOpenAt(config, new Date(2026, 11, 11, 16, 30)), false, "closing time is excluded");
+  assert.equal(isOpenAt(config, new Date(2026, 11, 11, 7, 59)), false);
+  assert.equal(isOpenAt(config, new Date(2026, 11, 12, 10, 0)), false, "Saturday");
+  assert.equal(isOpenAt(config, new Date(2026, 11, 13, 10, 0)), false, "Sunday");
+  const state = createInitialState();
+  assert.throws(() => updateOpeningHours(state, "17:00", "08:00"), /précéder/);
+  assert.throws(() => updateOpeningHours(state, "8h", "17:00"), /HH:MM/);
+  const restored = normalizeState({ config: { openingTime: "18:00", closingTime: "09:00" } });
+  assert.equal(restored.config.openingTime, "08:00", "inverted hours fall back to defaults");
+  recordCall(state, { option: "aucune", outcome: "hors_horaires" });
+  assert.equal(getMetrics(state).outcomes.closed, 1);
+});
+
+test("daily metrics use the browser's local day, whatever the time zone", () => {
+  const state = createInitialState();
+  const now = new Date(2026, 11, 11, 23, 30);
+  state.calls.push({ option: "1", outcome: "information", createdAt: new Date(2026, 11, 11, 23, 0).toISOString() });
+  state.calls.push({ option: "1", outcome: "information", createdAt: new Date(2026, 11, 10, 0, 30).toISOString() });
+  const metrics = getMetrics(state, now);
+  assert.equal(metrics.today, 1);
+  assert.equal(metrics.daily.at(-1).date, "2026-12-11");
+  assert.equal(metrics.daily.at(-1).count, 1);
+  assert.equal(metrics.daily.at(-2).count, 1);
+  assert.equal(new Set(metrics.daily.map((day) => day.date)).size, 7);
+  assert.equal(localDateKey(new Date(2026, 0, 5, 0, 1)), "2026-01-05");
+});
+
+test("editing an endpoint with a blank label is refused instead of silently ignored", () => {
+  const state = createInitialState();
+  const endpoint = addEndpoint(state, { extension: "2001", label: "Accueil", type: "softphone" });
+  assert.throws(() => updateEndpoint(state, endpoint.id, { extension: "2001", label: "   " }), /Saisissez un nom/);
+  assert.equal(endpoint.label, "Accueil");
+  assert.equal(updateEndpoint(state, endpoint.id, { extension: "2002" }), true, "label may be omitted");
+  assert.equal(endpoint.label, "Accueil");
+});
+
+test("normalization removes duplicates and re-applies length limits", () => {
+  const asset = { id: "a1", fileName: "x".repeat(300), mimeType: "audio/wav", size: 10, uploadedAt: "2026-11-12T00:00:00.000Z" };
+  const state = normalizeState({
+    endpoints: [
+      { id: "a", extension: "2001", label: "A".repeat(200), type: "softphone" },
+      { id: "b", extension: "2001", label: "Doublon d’extension", type: "softphone" },
+      { id: "a", extension: "2003", label: "Doublon d’identifiant", type: "softphone" },
+    ],
+    audioAssets: [asset, { ...asset, fileName: "copie.wav" }],
+    calls: [{ option: "1", outcome: "information", createdAt: new Date().toISOString(), phone: "70123456" }],
+  });
+  assert.equal(state.endpoints.length, 1);
+  assert.equal(state.endpoints[0].label.length, 60);
+  assert.equal(state.audioAssets.length, 1);
+  assert.equal(state.audioAssets[0].fileName.length, 120);
+  assert.deepEqual(Object.keys(state.calls[0]).sort(), ["createdAt", "option", "outcome"], "no extra field kept in reports");
+  const fresh = createInitialState();
+  addAudioAsset(fresh, { ...asset, fileName: "a.wav" });
+  assert.throws(() => addAudioAsset(fresh, { ...asset, fileName: "b.wav" }), /déjà/);
+});
+
+test("Malian phone numbers are normalized and implausible ones refused", () => {
+  assert.equal(normalizePhone("70 12 34 56"), "70123456");
+  assert.equal(normalizePhone("+223 70 12 34 56"), "+22370123456");
+  assert.equal(normalizePhone("00223 70 12 34 56"), "+22370123456");
+  assert.equal(normalizePhone("20 22 33 44"), "20223344");
+  assert.equal(normalizePhone("00000000"), null);
+  assert.equal(normalizePhone("12345678"), null);
+  assert.equal(normalizePhone("+224 70 12 34 56"), null);
+  const state = createInitialState();
+  assert.equal(addCallback(state, { phone: "00223 66 12 34 56", reason: "autre" }).phone, "+22366123456");
+});
+
+test("expired data is purged while the page stays open", () => {
+  const state = createInitialState();
+  const old = new Date(Date.now() - 31 * 86_400_000).toISOString();
+  const closedLongAgo = new Date(Date.now() - 8 * 86_400_000).toISOString();
+  state.calls.push({ option: "1", outcome: "information", createdAt: old });
+  state.callbacks.push({ id: "x", phone: "70123456", reason: "autre", status: "pending", createdAt: old });
+  state.callbacks.push({
+    id: "y", phone: "70123456", reason: "autre", status: "completed", createdAt: closedLongAgo, completedAt: closedLongAgo,
+  });
+  state.callbacks.push({ id: "z", phone: "70123456", reason: "autre", status: "pending", createdAt: new Date().toISOString() });
+  assert.equal(purgeExpired(state), true);
+  assert.equal(state.calls.length, 0);
+  assert.deepEqual(state.callbacks.map((item) => item.id), ["z"]);
+  assert.equal(purgeExpired(state), false);
 });

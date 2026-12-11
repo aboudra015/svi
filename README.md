@@ -12,6 +12,17 @@ npm test
 
 Les réglages, rappels, extensions et événements de simulation sont stockés localement dans le navigateur. Les fichiers d’annonces audio restent dans IndexedDB sur l’appareil qui les a téléversés; ils ne sont ni téléversés vers un serveur ni inclus au dépôt. Une extension peut être exportée en JSON, ou la configuration peut l’être en un seul fichier. Les exports ne contiennent aucun secret SIP et signalent que le provisionnement matériel n’est pas réalisé. Les événements ne contiennent ni numéro d’appelant ni audio. Les numéros ne sont conservés que pour les demandes de rappel explicites. Les rapports et appels expirent après 30 jours; un rappel clôturé expire après 7 jours. « Effacer les données de démonstration » supprime immédiatement la configuration locale et les fichiers audio du navigateur.
 
+## Fonctionnement du menu
+
+Chaque touche 1 à 3 a un libellé, une destination de démonstration et une **action** configurable (diffuser une information, transférer en simulation, proposer un rappel). La touche 0 propose toujours un agent. Hors des horaires d’ouverture (lundi au vendredi, heure de l’appareil), le simulateur joue l’annonce de fermeture et propose un rappel si une touche est configurée pour cela; un lien permet de tester le menu malgré tout.
+
+## Sécurité de la démonstration
+
+- Une politique de sécurité du contenu (CSP) limite l’exécution aux scripts du site et interdit tout script ou style en ligne.
+- Le contenu réel des fichiers audio est contrôlé à partir de leur signature binaire : un fichier renommé (HTML, exécutable…) est refusé, et les fichiers acceptés sont conservés avec le type audio détecté.
+- Le stockage local d’un navigateur est partagé par **toutes les pages d’un même domaine**. Sur `<compte>.github.io`, d’autres projets publiés sur le même compte peuvent lire ces données : utiliser un domaine ou un sous-domaine dédié pour toute démonstration publique.
+- Le workflow de publication est épinglé par SHA, sans droits par défaut, et ne publie que les fichiers servis par l’application.
+
 ## Portée et limites
 
 - Cette livraison est un **MVP web de démonstration**, et non un PBX, un serveur SIP ou une plateforme d’appels.
