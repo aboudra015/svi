@@ -1,0 +1,40 @@
+name: Tests SVI Mali
+
+# La mise en ligne est assurée par Render (site statique svi-mali) : ce workflow ne fait que tester.
+on:
+  push:
+    branches:
+      - main
+      - aboudra015-malian-svi-mvp
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        # Les rapports dépendent du fuseau horaire : on teste au Mali et sur d'autres fuseaux.
+        tz: [Africa/Bamako, Africa/Brazzaville, America/New_York, Asia/Tokyo]
+    steps:
+      - name: Checkout
+        # actions/checkout v4.4.0 (épinglé par SHA)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        # actions/setup-node v4.4.0 (épinglé par SHA)
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22
+      - name: Run domain tests
+        env:
+          TZ: ${{ matrix.tz }}
+        run: npm test

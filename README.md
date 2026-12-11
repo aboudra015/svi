@@ -21,7 +21,7 @@ Chaque touche 1 à 3 a un libellé, une destination de démonstration et une **a
 - Une politique de sécurité du contenu (CSP) limite l’exécution aux scripts du site et interdit tout script ou style en ligne.
 - Le contenu réel des fichiers audio est contrôlé à partir de leur signature binaire : un fichier renommé (HTML, exécutable…) est refusé, et les fichiers acceptés sont conservés avec le type audio détecté.
 - Le stockage local d’un navigateur est partagé par **toutes les pages d’un même domaine**. Sur `<compte>.github.io`, d’autres projets publiés sur le même compte peuvent lire ces données : utiliser un domaine ou un sous-domaine dédié pour toute démonstration publique.
-- Le workflow de publication est épinglé par SHA, sans droits par défaut, et ne publie que les fichiers servis par l’application.
+- Le workflow de tests est épinglé par SHA et n’a qu’un droit de lecture sur le dépôt.
 
 ## Portée et limites
 
@@ -39,8 +39,14 @@ Une mise en production téléphonique exige notamment un opérateur agréé et s
 
 Voir [l’architecture téléphonique de référence](docs/architecture-telephone.md) pour les différences FXO/FXS/ATA/SIP, le choix pilote local, les variantes possibles, les exigences de continuité et la recette à réaliser sur site.
 
-## Publication GitHub
+## Publication
 
-Le workflow `.github/workflows/pages.yml` publie l’application statique sur GitHub Pages après un push sur `main` ou sur la branche de démonstration, ou à la demande via `workflow_dispatch`. Il ne requiert aucun secret applicatif. Dans les paramètres du dépôt, GitHub Pages doit utiliser **GitHub Actions** comme source. Une fois le workflow terminé, GitHub affiche l’URL publique dans l’environnement `github-pages` et dans les détails de l’exécution.
+La démonstration est publiée sur Render comme site statique : https://svi-mali.onrender.com. Render redéploie automatiquement à chaque push sur `aboudra015-malian-svi-mvp`, avec :
 
-GitHub Pages est un hébergement public de fichiers statiques : les données de démonstration restent dans le navigateur de chaque visiteur. Ce déploiement n’active ni la téléphonie ni une collecte centralisée.
+- commande de build : `npm test && mkdir -p _site && cp index.html styles.css favicon.svg _site/ && cp -r src _site/src` (un test en échec bloque la mise en ligne) ;
+- dossier publié : `_site` (ni tests, ni CI, ni documentation interne) ;
+- en-têtes ajoutés dans le tableau de bord Render : `Content-Security-Policy: frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`.
+
+Le workflow `.github/workflows/tests.yml` exécute les tests sur chaque push et pull request, sous plusieurs fuseaux horaires. Il ne publie rien et ne requiert aucun secret. GitHub Pages n’est plus utilisé.
+
+Le site est un hébergement public de fichiers statiques : les données de démonstration restent dans le navigateur de chaque visiteur. Ce déploiement n’active ni la téléphonie ni une collecte centralisée.
