@@ -59,7 +59,7 @@ TEST_DATABASE_URL=postgres://… npm test              # + tests d’intégratio
 
 ## Fonctionnement du menu
 
-- **Modèles de parcours** : mairie, centre d’état civil, centre des impôts, caisse de sécurité sociale, INPS, hôpital. Un clic charge l’organisation, l’accueil, les horaires et le menu; les textes sont des exemples à faire valider par l’administration.
+- **Modèles de parcours** : mairie, centre d’état civil, centre des impôts, caisse de sécurité sociale, INPS, hôpital. Chaque structure est rattachée à un modèle dès sa création (ou à un parcours vierge) : son accueil, ses horaires et son menu sont prêts, à son nom. Le modèle peut être changé depuis la page Structures ou le parcours vocal ; les langues, jours fériés, extensions et fichiers audio sont conservés. Les textes sont des exemples à faire valider par l’administration.
 - **Menu à deux niveaux** : chaque touche 1 à 3 a un libellé, une destination de démonstration et une action (information avec message facultatif, transfert simulé, rappel, ou sous-menu de 1 à 3 choix). La touche 0 propose toujours un agent; `*` répète l’annonce et `#` revient au menu précédent.
 - **Langues** : français, plus en option bambara, peul, soninké, songhaï et tamasheq. Avec plusieurs langues, l’appelant choisit d’abord sa langue, et chaque annonce peut avoir un fichier audio par langue. Les enregistrements doivent être réalisés et validés par des locuteurs natifs.
 - **Simulateur vocal** : un téléphone avec clavier et tonalités DTMF. Sans fichier audio, le simulateur lit les textes en français avec la synthèse vocale du navigateur (bouton Voix / Muet). Il affiche la durée de l’appel, relance après un délai sans saisie réglable (5 à 30 s) et propose un agent après deux erreurs ou deux silences.

@@ -43,7 +43,7 @@ import {
   validatePhone,
 } from "./domain.js";
 import { describeHolidayDate } from "./holidays.js";
-import { FLOW_TEMPLATES, applyTemplate } from "./templates.js";
+import { FLOW_TEMPLATES } from "./templates.js";
 import { buildAsteriskDraft } from "./asterisk.js";
 import { speak, spokenTime, stopSpeaking } from "./speech.js";
 
@@ -130,6 +130,7 @@ const adminPages = createAdminPages({
   navigate: (page) => navigate(page),
   switchOrganization: (id) => switchOrganization(id),
   reloadSession: () => reloadSession(),
+  reloadOrganization: () => loadOrganizationState(),
   showOverlay: (html, focus) => showOverlay(html, focus),
 });
 
@@ -551,7 +552,7 @@ function renderHome() {
         ${metrics.total ? `<div class="chart" role="img" aria-label="Graphique des appels simulés sur les sept derniers jours">${metrics.daily.map((day) => `<div class="chart-column"><span class="chart-value">${day.count || ""}</span><div class="chart-bar-wrap"><div class="chart-bar" data-bar-height="${Math.max(3, (day.count / max) * 100)}"></div></div><span class="chart-label">${escapeHtml(day.label)}</span></div>`).join("")}</div>` : `<div class="empty-chart"><span class="empty-chart-icon" aria-hidden="true">✆</span><strong>Pas encore d’appel</strong><span>Appelez le parcours pour voir les premiers chiffres.</span></div>`}
       </section>
       <section class="panel quick-panel">
-        <div class="panel-heading"><div><h2>Votre parcours vocal</h2><p>${escapeHtml(languages)}</p></div></div>
+        <div class="panel-heading"><div><h2>Votre parcours vocal</h2><p>${escapeHtml(languages)}${currentTemplateName() ? `, modèle ${escapeHtml(currentTemplateName())}` : ""}</p></div></div>
         <div class="flow-preview"><div class="flow-node"><span class="flow-node-icon" aria-hidden="true">◖</span><span><strong>Message d’accueil</strong><small>${escapeHtml(truncate(state.config.greeting, 73))}</small></span></div><div class="flow-connector"></div><div class="flow-node"><span class="flow-node-icon alt" aria-hidden="true">⌘</span><span><strong>Menu à 3 choix</strong><small>${escapeHtml(truncate(state.config.services.map((service) => service.label).join(", "), 73))}</small></span></div><div class="flow-connector"></div><div class="flow-node"><span class="flow-node-icon warm" aria-hidden="true">0</span><span><strong>Agent humain</strong><small>Toujours accessible par la touche 0</small></span></div></div>
         <button class="text-button" data-page-link="parcours">Modifier le parcours</button>
       </section>
@@ -574,7 +575,7 @@ function renderFlow() {
   return `
     <section class="page-heading"><div><h1>Un accueil simple, un agent toujours accessible</h1><p class="muted">Partez d’un modèle ou configurez le menu, ses sous-menus et les langues proposées.</p></div><button class="button button-primary" data-action="start-simulation">▷ Lancer une simulation</button></section>
     <div class="notice notice-warn"><span class="notice-icon">!</span><div><strong>Routage fictif</strong><p>Les transferts affichent une confirmation de test seulement. Aucun numéro, trunk SIP ou agent téléphonique n’est configuré.</p></div></div>
-    <section class="panel template-panel"><div class="panel-heading"><div><h2>Modèles de parcours</h2><p>Un clic charge un parcours type (organisation, accueil, horaires, menu). Les langues, jours fériés, extensions et fichiers audio sont conservés. Textes à faire valider par l’administration.</p></div></div><div class="template-grid">${FLOW_TEMPLATES.map((template) => `<button type="button" class="template-card" data-action="apply-template" data-id="${template.id}"><strong>${escapeHtml(template.name)}</strong><span>${escapeHtml(template.description)}</span></button>`).join("")}</div></section>
+    <section class="panel template-panel"><div class="panel-heading"><div><h2>Modèles de parcours</h2><p>${currentTemplateName() ? `Cette structure suit le modèle ${escapeHtml(currentTemplateName())}. ` : ""}Un clic rattache la structure à un modèle et charge son accueil, ses horaires et son menu. Le nom de la structure, les langues, jours fériés, extensions et fichiers audio sont conservés. Textes à faire valider par l’administration.</p></div></div><div class="template-grid">${FLOW_TEMPLATES.map((template) => { const current = template.id === currentOrganization?.templateId; return `<button type="button" class="template-card ${current ? "is-current" : ""}" data-action="apply-template" data-id="${template.id}" ${current ? 'aria-current="true"' : ""}><strong>${escapeHtml(template.name)}</strong><span>${escapeHtml(template.description)}</span>${current ? `<em class="template-current">Modèle actuel</em>` : ""}</button>`; }).join("")}</div></section>
     <div class="flow-layout">
       <section class="panel flow-editor"><div class="panel-heading"><div><h2>Configuration du menu</h2><p>3 choix, un niveau de sous-menu au maximum, et une sortie agent dédiée</p></div><span class="subtle-badge">${state.config.languages.length > 1 ? `${state.config.languages.length} langues` : "Français"}</span></div>
         <form id="flow-form" class="form-stack">
@@ -658,6 +659,21 @@ function renderCallbackTable(items) {
   return `<div class="table-scroll"><table><thead><tr><th>Numéro de rappel</th><th>Motif choisi</th><th>Reçu le</th><th>Statut</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>${items.map((item) => `<tr><td class="phone-cell">${escapeHtml(item.phone)}</td><td>${escapeHtml(reasonLabel(item.reason))}</td><td>${formatDate(item.createdAt)}</td><td><span class="callback-status ${item.status}">${item.status === "pending" ? "À traiter" : "Terminée"}</span></td><td class="table-actions">${item.status === "pending" ? `<button class="small-action" data-action="complete-callback" data-id="${escapeAttr(item.id)}">Marquer terminée</button>` : ""}<button class="delete-action" data-action="delete-callback" data-id="${escapeAttr(item.id)}" aria-label="Supprimer la demande de rappel">×</button></td></tr>`).join("")}</tbody></table></div>`;
 }
 
+function currentTemplateName() {
+  return FLOW_TEMPLATES.find((template) => template.id === currentOrganization?.templateId)?.name ?? "";
+}
+
+async function applyOrganizationTemplate(template) {
+  try {
+    await api.post(`/api/orgs/${organizationId}/template`, { templateId: template.id });
+    await loadOrganizationState();
+    render();
+    showToast(`Modèle « ${template.name} » appliqué. Pensez à faire valider les textes.`);
+  } catch (error) {
+    showToast(error.message, "error");
+  }
+}
+
 function handleClick(event) {
   const modal = event.target.closest(".sim-modal, .confirm-modal");
   if (modal && !event.target.closest("button[data-action]")) return;
@@ -716,11 +732,8 @@ function handleClick(event) {
   }
   if (action === "apply-template") {
     const template = FLOW_TEMPLATES.find((item) => item.id === id);
-    if (template && window.confirm(`Remplacer l’organisation, l’accueil, les horaires et le menu par le modèle « ${template.name} » ?`)) {
-      applyTemplate(state, id);
-      saveState();
-      render();
-      showToast(`Modèle « ${template.name} » appliqué. Pensez à faire valider les textes.`);
+    if (template && window.confirm(`Rattacher cette structure au modèle « ${template.name} » ? L’accueil, les horaires et le menu seront remplacés ; le nom de la structure, les langues, jours fériés, extensions et fichiers audio sont conservés.`)) {
+      void applyOrganizationTemplate(template);
     }
   }
   if (action === "audio-language") {
@@ -918,7 +931,7 @@ function handleSubmit(event) {
 
 function handleChange(event) {
   const target = event.target;
-  if (target.matches("#users-scope, #audit-scope, [data-user-role]")) return void adminPages.handleChange(target);
+  if (target.matches("#users-scope, #audit-scope, [data-user-role], [data-template-org]")) return void adminPages.handleChange(target);
   if (target.matches("#endpoint-form [name=type]")) {
     document.querySelector(".analog-fields")?.classList.toggle("hidden", target.value !== "analog");
   }

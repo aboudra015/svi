@@ -11,6 +11,7 @@ import {
   removeAudioAsset,
 } from "../src/domain.js";
 import { ROLES, can, canAssignRole, canManageUser } from "../src/permissions.js";
+import { FLOW_TEMPLATES, applyTemplate } from "../src/templates.js";
 import {
   DUMMY_HASH,
   decrypt,
@@ -247,6 +248,23 @@ export function createApp({ pool, dataKey, setupToken = "", secureCookies = true
   };
   const loginLimiter = rateLimiter({ max: 20, windowMs: 15 * 60_000 });
 
+  /** Vérifie un identifiant de modèle ; "" ou null signifie « parcours vierge ». */
+  function templateIdFrom(value, { allowBlank }) {
+    if ((value === undefined || value === null || value === "") && allowBlank) return null;
+    if (typeof value !== "string" || !FLOW_TEMPLATES.some((template) => template.id === value)) {
+      throw new TypeError("Modèle de parcours inconnu.");
+    }
+    return value;
+  }
+
+  /** Applique un modèle à une configuration en gardant le nom prononcé de la structure. */
+  function configFromTemplate(baseConfig, templateId, spokenName) {
+    const state = { config: structuredClone(baseConfig) };
+    applyTemplate(state, templateId);
+    state.config.organization = spokenName;
+    return state.config;
+  }
+
   async function loadOrganization(orgId, executor = pool) {
     const { rows } = await executor.query("select * from organizations where id = $1", [orgId]);
     if (!rows[0]) throw new HttpError(404, "Structure introuvable.");
@@ -397,7 +415,7 @@ export function createApp({ pool, dataKey, setupToken = "", secureCookies = true
   /* ---- Structures (super-administrateur) ---- */
   api.get("/orgs", requireAuth, requireReady, requireCap("orgs:manage"), async (_req, res) => {
     const { rows } = await pool.query(`
-      select o.id, o.name, o.active, o.created_at,
+      select o.id, o.name, o.active, o.created_at, o.template_id,
         (select count(*) from users u where u.organization_id = o.id)::int as users,
         (select count(*) from calls c where c.organization_id = o.id)::int as calls,
         (select count(*) from callbacks b where b.organization_id = o.id and b.status = 'pending')::int as pending_callbacks
@@ -408,14 +426,19 @@ export function createApp({ pool, dataKey, setupToken = "", secureCookies = true
   api.post("/orgs", requireAuth, requireReady, requireCap("orgs:manage"), async (req, res) => {
     const name = cleanName(req.body?.name, 120);
     if (name.length < 2) throw new TypeError("Le nom de la structure doit contenir au moins 2 caractères.");
+    const templateId = templateIdFrom(req.body?.templateId, { allowBlank: true });
     const state = createInitialState();
     state.config.organization = name.slice(0, 80);
+    const config = templateId
+      ? normalizeState({ config: configFromTemplate(state.config, templateId, state.config.organization) }).config
+      : state.config;
     try {
       const { rows } = await pool.query(
-        "insert into organizations (name, config, endpoints) values ($1, $2, '[]'::jsonb) returning id, name, active, created_at",
-        [name, state.config],
+        `insert into organizations (name, config, endpoints, template_id) values ($1, $2, '[]'::jsonb, $3)
+         returning id, name, active, created_at, template_id`,
+        [name, config, templateId],
       );
-      await audit(req, "org.created", rows[0].id, { name });
+      await audit(req, "org.created", rows[0].id, { name, templateId });
       res.status(201).json({ organization: rows[0] });
     } catch (error) {
       if (error.code === "23505") throw new HttpError(409, "Une structure porte déjà ce nom.");
@@ -429,7 +452,7 @@ export function createApp({ pool, dataKey, setupToken = "", secureCookies = true
     const active = req.body?.active === undefined ? organization.active : Boolean(req.body.active);
     try {
       const { rows } = await pool.query(
-        "update organizations set name = $2, active = $3, updated_at = now() where id = $1 returning id, name, active, created_at",
+        "update organizations set name = $2, active = $3, updated_at = now() where id = $1 returning id, name, active, created_at, template_id",
         [organization.id, name, active],
       );
       if (!active) {
@@ -449,7 +472,7 @@ export function createApp({ pool, dataKey, setupToken = "", secureCookies = true
     const organization = await loadOrganization(orgId);
     const canReadOrg = can(req.user, "org:read", orgId);
     const body = {
-      organization: { id: organization.id, name: organization.name, active: organization.active },
+      organization: { id: organization.id, name: organization.name, active: organization.active, templateId: organization.template_id },
       config: organization.config,
       endpoints: canReadOrg ? organization.endpoints : [],
       audioAssets: canReadOrg ? await audioMetas(orgId) : [],
@@ -492,6 +515,29 @@ export function createApp({ pool, dataKey, setupToken = "", secureCookies = true
       [orgId, normalized.config, JSON.stringify(normalized.endpoints)]);
     await audit(req, "config.updated", orgId, { organization: normalized.config.organization });
     res.json({ config: normalized.config, endpoints: normalized.endpoints });
+  });
+
+  api.post("/orgs/:orgId/template", requireAuth, requireReady, requireCap("config:write"), async (req, res) => {
+    const orgId = req.params.orgId;
+    const templateId = templateIdFrom(req.body?.templateId, { allowBlank: false });
+    const result = await transaction(pool, async (client) => {
+      const { rows } = await client.query("select * from organizations where id = $1 for update", [orgId]);
+      const organization = rows[0];
+      if (!organization) throw new HttpError(404, "Structure introuvable.");
+      const spokenName = organization.config?.organization || organization.name.slice(0, 80);
+      const normalized = normalizeState({
+        config: configFromTemplate(organization.config, templateId, spokenName),
+        endpoints: organization.endpoints,
+        audioAssets: await audioMetas(orgId, client),
+      });
+      await client.query(
+        "update organizations set config = $2, template_id = $3, updated_at = now() where id = $1",
+        [orgId, normalized.config, templateId],
+      );
+      return normalized;
+    });
+    await audit(req, "org.template", orgId, { templateId });
+    res.json({ templateId, config: result.config, endpoints: result.endpoints });
   });
 
   api.post("/orgs/:orgId/calls", requireAuth, requireReady, requireCap("calls:write"), async (req, res) => {

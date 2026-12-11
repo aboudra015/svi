@@ -8,6 +8,7 @@ import crypto from "node:crypto";
 import { createApp } from "../server/app.js";
 import { createPool, migrate } from "../server/db.js";
 import { totpCode, verifyPassword } from "../server/security.js";
+import { FLOW_TEMPLATES } from "../src/templates.js";
 
 const DATABASE_URL = process.env.TEST_DATABASE_URL;
 const SETUP_TOKEN = "jeton-de-test-0123456789";
@@ -94,6 +95,20 @@ test("serveur : comptes, rôles et données par structure", { skip: !DATABASE_UR
   assert.equal((await superAdmin.post("/api/orgs", { name: "mairie de kati" })).status, 409, "nom unique sans tenir compte de la casse");
   assert.equal((await superAdmin.get("/api/orgs")).data.organizations.length, 2);
 
+  // Structure rattachée à un modèle : parcours prêt, au nom de la structure
+  const inpsTemplate = FLOW_TEMPLATES.find((template) => template.id === "inps");
+  assert.equal((await superAdmin.post("/api/orgs", { name: "Modèle inconnu", templateId: "banque" })).status, 400);
+  const linked = await superAdmin.post("/api/orgs", { name: "INPS Ségou", templateId: "inps" });
+  assert.equal(linked.status, 201);
+  assert.equal(linked.data.organization.template_id, "inps");
+  const linkedState = (await superAdmin.get(`/api/orgs/${linked.data.organization.id}/state`)).data;
+  assert.equal(linkedState.organization.templateId, "inps");
+  assert.equal(linkedState.config.organization, "INPS Ségou");
+  assert.equal(linkedState.config.greeting, inpsTemplate.config.greeting);
+  assert.deepEqual(linkedState.config.services.map((service) => service.label), inpsTemplate.config.services.map((service) => service.label));
+  assert.equal((await superAdmin.get("/api/orgs")).data.organizations.find((org) => org.name === "INPS Ségou").template_id, "inps");
+  assert.equal((await superAdmin.get(`/api/orgs/${orgA.id}/state`)).data.organization.templateId, null, "parcours vierge par défaut");
+
   const createUser = (body) => superAdmin.post("/api/users", { password: PASSWORD, ...body });
   assert.equal((await createUser({ email: "admin@kati.ml", name: "Admin Kati", role: "org_admin", organizationId: orgA.id })).status, 201);
   assert.equal((await createUser({ email: "admin@kati.ml", name: "Doublon", role: "agent", organizationId: orgA.id })).status, 409);
@@ -131,6 +146,16 @@ test("serveur : comptes, rôles et données par structure", { skip: !DATABASE_UR
   assert.equal(saved.data.config.menuTimeoutSeconds, 8, "valeur hors limites corrigée");
   assert.equal(saved.data.endpoints.length, 1);
 
+  // Rattachement à un modèle par l'admin de structure : le nom et les extensions sont conservés
+  assert.equal((await adminA.post(`/api/orgs/${orgB.id}/template`, { templateId: "mairie" })).status, 403);
+  assert.equal((await adminA.post(`/api/orgs/${orgA.id}/template`, { templateId: "inconnu" })).status, 400);
+  const relinked = await adminA.post(`/api/orgs/${orgA.id}/template`, { templateId: "mairie" });
+  assert.equal(relinked.status, 200);
+  assert.equal(relinked.data.config.organization, "Mairie de Kati");
+  assert.equal(relinked.data.config.greeting, FLOW_TEMPLATES.find((template) => template.id === "mairie").config.greeting);
+  assert.equal(relinked.data.endpoints.length, 1);
+  assert.equal((await adminA.get(`/api/orgs/${orgA.id}/state`)).data.organization.templateId, "mairie");
+
   // Appels et rappels (numéros chiffrés en base)
   assert.equal((await adminA.post(`/api/orgs/${orgA.id}/calls`, { option: "1", outcome: "information" })).status, 201);
   assert.equal((await adminA.post(`/api/orgs/${orgA.id}/calls`, { option: "9", outcome: "information" })).status, 400);
@@ -165,6 +190,7 @@ test("serveur : comptes, rôles et données par structure", { skip: !DATABASE_UR
   assert.equal(supState.calls.length, 1);
   assert.equal(supState.callbacks[0].phone, "70123456");
   assert.equal((await sup.put(`/api/orgs/${orgA.id}/config`, { config: supState.config, endpoints: [] })).status, 403);
+  assert.equal((await sup.post(`/api/orgs/${orgA.id}/template`, { templateId: "mairie" })).status, 403);
   assert.equal((await sup.post(`/api/orgs/${orgA.id}/calls`, { option: "1", outcome: "information" })).status, 403);
   assert.equal((await sup.patch(`/api/orgs/${orgA.id}/callbacks/${callback.data.callback.id}`, { status: "completed" })).status, 403);
   assert.equal((await sup.get("/api/users")).status, 403);

@@ -98,6 +98,13 @@ const MIGRATIONS = [
       create index audit_created_idx on audit_log (created_at desc);
     `,
   },
+  {
+    version: 2,
+    name: "modèle de parcours des structures",
+    sql: `
+      alter table organizations add column template_id text;
+    `,
+  },
 ];
 
 /**
