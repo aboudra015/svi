@@ -4,8 +4,9 @@
  *
  * - super_admin : toutes les structures, création des structures et des comptes ;
  * - org_admin   : sa structure — parcours, audio, extensions, utilisateurs, rappels, journal ;
- * - supervisor  : sa structure en lecture — parcours, rapports, rappels (sans rien modifier) ;
- * - agent       : traite les demandes de rappel de sa structure.
+ * - supervisor  : sa structure en lecture — parcours, rapports, rappels — et attribution des rappels ;
+ * - agent       : prend en charge et traite les demandes de rappel de sa structure (les siennes
+ *                 et celles qui ne sont attribuées à personne).
  */
 
 export const ROLES = Object.freeze(["super_admin", "org_admin", "supervisor", "agent"]);
@@ -29,11 +30,12 @@ const CAPABILITIES = Object.freeze({
     "callbacks:create",
     "callbacks:update",
     "callbacks:delete",
+    "callbacks:assign",
     "activity:delete",
     "users:manage",
     "audit:read",
   ],
-  supervisor: ["org:read", "calls:read", "callbacks:read"],
+  supervisor: ["org:read", "calls:read", "callbacks:read", "callbacks:assign"],
   agent: ["callbacks:read", "callbacks:update"],
 });
 

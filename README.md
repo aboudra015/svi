@@ -12,8 +12,8 @@ Le symbole est une bulle de parole qui contient le j de Jaabi ; son point, coule
 |---|---|
 | **Super-administrateur** | Toutes les structures : création, renommage, désactivation ; comptes de toutes les structures ; journal complet ; bascule d’une structure à l’autre. |
 | **Administrateur de structure** | Sa structure : parcours, audio, extensions, réglages, comptes (sauf super-administrateurs), rappels, journal. |
-| **Superviseur** | Sa structure en lecture : parcours, rapports, rappels. Peut tester le simulateur, sans rien enregistrer. |
-| **Agent** | Les demandes de rappel de sa structure : consulter et marquer comme traitées. |
+| **Superviseur** | Sa structure en lecture : parcours, rapports, rappels, et attribution des rappels aux agents. Peut tester le simulateur, sans rien enregistrer. |
+| **Agent** | Les demandes de rappel de sa structure : prendre une demande libre, noter chaque appel (résultat et note), terminer ou libérer ses demandes. Pas d’action sur les demandes d’un collègue. |
 
 Les droits sont appliqués par le serveur à chaque requête (`src/permissions.js`, partagé avec l’interface qui masque ce qu’un rôle ne peut pas faire).
 
@@ -23,7 +23,7 @@ Les droits sont appliqués par le serveur à chaque requête (`src/permissions.j
 - Sessions : jeton aléatoire dans un cookie `HttpOnly`, `Secure`, `SameSite=Strict` ; seule son empreinte SHA-256 est stockée ; expiration après 2 h d’inactivité ou 12 h.
 - Verrouillage 15 minutes après 5 échecs, limitation des tentatives par adresse IP, message d’erreur identique que le compte existe ou non.
 - Double authentification TOTP (Google Authenticator, Microsoft Authenticator…) ; secrets chiffrés.
-- Numéros de rappel chiffrés en AES-256-GCM (`SVI_DATA_KEY`), effacés après 30 jours (7 jours une fois traités).
+- Numéros de rappel et notes d’appel chiffrés en AES-256-GCM (`SVI_DATA_KEY`), effacés avec leur historique après 30 jours (7 jours une fois traités). Les notes de satisfaction ne sont liées à aucun numéro.
 - Protection CSRF (cookie `SameSite=Strict` + en-tête obligatoire + contrôle de l’origine), CSP stricte, `frame-ancestors 'none'`, HSTS.
 - Fichiers audio contrôlés par leur signature binaire côté serveur, servis avec `nosniff` et une CSP `sandbox`.
 - Journal d’activité : connexions, échecs, verrouillages, comptes, structures, parcours, audio, rappels (conservé 1 an).
@@ -64,7 +64,9 @@ TEST_DATABASE_URL=postgres://… npm test              # + tests d’intégratio
 - **Langues** : français, plus en option bambara, peul, soninké, songhaï et tamasheq. Avec plusieurs langues, l’appelant choisit d’abord sa langue, et chaque annonce peut avoir un fichier audio par langue. Les enregistrements doivent être réalisés et validés par des locuteurs natifs.
 - **Simulateur vocal** : un téléphone avec clavier et tonalités DTMF. Sans fichier audio, le simulateur lit les textes en français avec la synthèse vocale du navigateur (bouton Voix / Muet). Il affiche la durée de l’appel, relance après un délai sans saisie réglable (5 à 30 s) et propose un agent après deux erreurs ou deux silences.
 - **Horaires et jours fériés** : hors des horaires (lundi au vendredi) ou un jour férié, le simulateur joue l’annonce de fermeture et propose un rappel si une touche est configurée pour cela. La liste comprend les jours fériés à date fixe du Mali (dont la Journée de la Souveraineté retrouvée du 14 janvier), le lundi de Pâques (calculé) et les dates prévisionnelles 2027 des fêtes musulmanes (Nuit du Destin, Korité, Tabaski, Maouloud, Baptême du Prophète), à confirmer selon l’annonce officielle et à compléter chaque année. Le bouton « Rétablir la liste du Mali » (Réglages) recharge la liste par défaut.
-- **Rapports** : période de 7, 14 ou 30 jours, carte des heures de pointe (jour × heure), répartition des choix, export CSV sans aucun numéro d’appelant.
+- **Rapports** : période de 7, 14 ou 30 jours, carte des heures de pointe (jour × heure), répartition des choix, satisfaction (note moyenne, taux de réponse, répartition des notes, qualité par service), export CSV sans aucun numéro d’appelant.
+- **Enquête de satisfaction** : en fin d’appel (après une information, un transfert ou une demande de rappel), l’appelant tape une note de 1 à 5, ou # pour passer. Activable et question modifiable dans les réglages de chaque structure.
+- **Poste de travail des rappels** : files « Mes rappels », « Non attribués », « Tous à traiter » et « Terminés » ; attribution par le superviseur ou l’administrateur, prise en charge par l’agent ; chaque appel est noté avec son résultat (joint, ne répond pas, messagerie, occupé, numéro erroné…) et une note facultative ; historique complet de la demande.
 - **Import / export** : la configuration complète s’exporte en JSON (format v2) et se réimporte dans une structure ; les annonces sont réassociées aux fichiers audio de même nom et taille. Les exports v1 restent importables.
 - **Brouillon Asterisk** : la page Extensions & postes génère `extensions.conf` (accueil, choix de langue, menus, horaires, jours fériés, rappel, agent) et `pjsip.conf` (transport et extensions), **sans aucun mot de passe**. C’est un point de départ pour un intégrateur, ni chargé ni testé sur un PBX.
 

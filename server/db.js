@@ -137,6 +137,28 @@ const MIGRATIONS = [
         foreign key (template_id) references flow_templates (id)`);
     },
   },
+  {
+    version: 4,
+    name: "suivi des rappels et satisfaction",
+    sql: `
+      alter table calls add column satisfaction smallint check (satisfaction between 1 and 5);
+      alter table callbacks add column assigned_to uuid references users(id) on delete set null;
+      alter table callbacks add column assigned_at timestamptz;
+      create index callbacks_assigned_idx on callbacks (organization_id, assigned_to);
+      create table callback_events (
+        id bigserial primary key,
+        callback_id uuid not null references callbacks(id) on delete cascade,
+        user_id uuid references users(id) on delete set null,
+        kind text not null check (kind in ('attempt', 'assigned', 'status')),
+        outcome text check (outcome in ('joint', 'joint_suite', 'injoignable', 'messagerie', 'occupe', 'faux_numero')),
+        status text check (status in ('pending', 'completed')),
+        assignee_id uuid references users(id) on delete set null,
+        note_encrypted text,
+        created_at timestamptz not null default now()
+      );
+      create index callback_events_callback_idx on callback_events (callback_id, created_at);
+    `,
+  },
 ];
 
 /**

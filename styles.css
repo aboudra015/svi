@@ -829,3 +829,83 @@ th { font-size: 12.5px; }
   .nav-list { gap: 2px; }
   .nav-link { min-height: 40px; }
 }
+
+/* Poste de travail des rappels */
+.queue-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
+.queue-tab { display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 14px; border: 1px solid #dfe8e2; border-radius: 999px; color: #3f5649; background: #fff; font-size: 14px; font-weight: 600; transition: background .15s, border-color .15s; }
+.queue-tab:hover { border-color: #b9d3c2; }
+.queue-tab.active { border-color: var(--green-dark); color: #fff; background: var(--green-dark); }
+.queue-count { min-width: 22px; padding: 1px 7px; border-radius: 999px; color: #2c4337; background: #eef3f0; font-size: 12px; text-align: center; }
+.queue-tab.active .queue-count { color: var(--green-dark); background: #d9f2e3; }
+.callback-table td { vertical-align: middle; }
+.callback-table .phone-cell a { color: inherit; font-variant-numeric: tabular-nums; text-decoration: none; }
+.callback-table .phone-cell a:hover { text-decoration: underline; }
+.row-mine td:first-child { box-shadow: inset 3px 0 0 #2f8a55; }
+.muted-cell { color: #8a9a91; }
+.attempts-cell { min-width: 150px; }
+.attempt-count { display: inline-block; min-width: 22px; margin-right: 6px; font-weight: 700; }
+.attempt-last { display: block; color: #6b7d72; font-size: 12px; }
+.table-actions { white-space: nowrap; }
+.table-actions .small-action + .small-action { margin-left: 4px; }
+.small-action.primary-action { border-color: var(--green-dark); color: #fff; background: var(--green-dark); }
+.callback-modal { width: min(100%, 520px); align-items: stretch; text-align: left; }
+.callback-modal h2 { margin: 0 0 4px; padding-right: 28px; }
+.callback-modal .muted { margin: 0 0 16px; }
+.outcome-choices { display: grid; gap: 6px; margin: 0; padding: 0; border: 0; }
+.outcome-choices legend { margin-bottom: 8px; color: #53645a; font-size: 13px; font-weight: 700; }
+.outcome-choice { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border: 1px solid #e2e9e5; border-radius: 8px; cursor: pointer; }
+.outcome-choice input { width: auto; margin: 0; accent-color: #2f8a55; }
+.outcome-choice small { margin-left: auto; color: #6b7d72; font-size: 12px; }
+.outcome-choice:has(input:checked) { border-color: #2f8a55; background: #eef8f1; }
+.history-list { display: grid; gap: 0; margin: 0 0 18px; padding: 0; list-style: none; }
+.history-list li { position: relative; display: grid; grid-template-columns: 118px 1fr; gap: 12px; padding: 10px 0 10px 18px; border-left: 2px solid #e2e9e5; }
+.history-list li::before { content: ""; position: absolute; top: 15px; left: -6px; width: 10px; height: 10px; border-radius: 50%; background: #c8d6cd; }
+.history-list li.is-attempt::before { background: #d9a43a; }
+.history-list li.is-done::before { background: #2f8a55; }
+.history-list time { color: #6b7d72; font-size: 12px; font-variant-numeric: tabular-nums; }
+.history-list strong { color: #2c4337; font-size: 14px; font-weight: 600; }
+.history-note { margin: 4px 0 0; padding: 6px 10px; border-radius: 6px; color: #3f5649; background: #f5f8f6; font-size: 13px; white-space: pre-wrap; }
+@media (max-width: 700px) {
+  .history-list li { grid-template-columns: 1fr; gap: 2px; }
+  .table-actions { white-space: normal; }
+}
+
+/* Enquête de satisfaction */
+.sim-actions { display: grid; gap: 8px; width: 100%; }
+.sim-actions .button { width: 100%; }
+.survey-body { text-align: center; }
+.rating-keys { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; margin: 14px 0 8px; }
+.rating-key { display: grid; justify-items: center; gap: 3px; padding: 10px 2px; border: 1px solid #dfe8e2; border-radius: 10px; background: #fff; transition: transform .12s, border-color .12s, background .12s; }
+.rating-key b { color: #1f3a2c; font-family: var(--font-display); font-size: 22px; }
+.rating-key small { color: #6b7d72; font-size: 10px; line-height: 1.15; }
+.rating-key:hover, .rating-key:focus-visible { border-color: #2f8a55; background: #eef8f1; }
+.rating-key:active { transform: scale(.95); }
+.check-row { display: flex !important; align-items: center; gap: 10px; font-weight: 600; }
+.check-row input { width: auto; margin: 0; accent-color: #2f8a55; }
+@media (prefers-reduced-motion: reduce) { .rating-key { transition: none; } }
+
+/* Satisfaction dans les rapports */
+.satisfaction-panel { margin-bottom: 18px; }
+.reports-grid .satisfaction-panel { margin-bottom: 0; }
+.satisfaction-summary { display: flex; align-items: center; gap: 18px; margin: 6px 0 16px; }
+.satisfaction-summary p { margin: 0; color: #50655a; font-size: 14px; line-height: 1.45; }
+.satisfaction-score { display: grid; place-items: center; flex: 0 0 92px; height: 92px; border-radius: 50%; }
+.satisfaction-score strong { font-family: var(--font-display); font-size: 30px; line-height: 1; }
+.satisfaction-score span { margin-top: -14px; font-size: 12px; }
+.satisfaction-score.good { color: #1f5a37; background: #dff1e6; }
+.satisfaction-score.fair { color: #7a5a14; background: #f8edd2; }
+.satisfaction-score.poor { color: #8a2d22; background: #f8e0dc; }
+.rating-bars { display: grid; gap: 8px; }
+.rating-bar { display: grid; grid-template-columns: 130px 1fr 28px; align-items: center; gap: 10px; font-size: 13px; color: #3f5649; }
+.rating-bar strong { text-align: right; }
+.rating-bar .outcome-track { grid-column: auto; height: 8px; margin: 0; }
+.outcome-track .good { background: #2f8a55; }
+.outcome-track .fair { background: #d9a43a; }
+.outcome-track .poor { background: #c4523f; }
+.rating-pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 13px; font-weight: 700; }
+.rating-pill.good { color: #1f5a37; background: #dff1e6; }
+.rating-pill.fair { color: #7a5a14; background: #f8edd2; }
+.rating-pill.poor { color: #8a2d22; background: #f8e0dc; }
+.table-scroll { position: relative; }
+.form-stack .check-row { display: flex; flex-direction: row; align-items: center; justify-content: flex-start; gap: 10px; color: #2c4337; font-size: 14px; text-align: left; }
+.form-stack .check-row input { width: 18px; height: 18px; flex: 0 0 18px; margin: 0; padding: 0; }
