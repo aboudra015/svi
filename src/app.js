@@ -29,11 +29,13 @@ import {
   removeEndpoint,
   removeHoliday,
   recordCall,
-  updateCallbackStatus,
   updateEndpoint,
   updateFlowConfig,
   updateLanguages,
   updateMenuTimeout,
+  updateSurvey,
+  getSatisfaction,
+  SURVEY_OUTCOMES,
   updateOpeningHours,
   validateAudioFile,
   validatePbxHost,
@@ -49,6 +51,7 @@ import { ApiError, api, setUnauthorizedHandler } from "./api.js";
 import { renderLogin, renderPasswordChange, renderSetup } from "./auth-ui.js";
 import { createAdminPages } from "./admin-pages.js";
 import { createTemplatePages } from "./template-pages.js";
+import { createCallbacksPage, reasonLabel } from "./callbacks-page.js";
 import { ROLE_LABELS, can } from "./permissions.js";
 import { KEYPAD, playDtmf } from "./phone.js";
 import {
@@ -86,7 +89,7 @@ const PAGES = {
   extensions: { title: "Extensions & postes", icon: "▣", group: "org", allowed: () => canDo("org:read"), render: () => renderEndpoints(), config: true },
   audio: { title: "Messages audio", icon: "♫", group: "org", allowed: () => canDo("org:read"), render: () => renderAudioLibrary(), config: true },
   architecture: { title: "Architecture téléphonique", icon: "⌁", group: "org", allowed: () => canDo("org:read"), render: () => renderArchitecture() },
-  rappels: { title: "Demandes de rappel", icon: "↗", group: "org", allowed: () => canDo("callbacks:read"), render: () => renderCallbacks(), badge: true },
+  rappels: { title: "Demandes de rappel", icon: "↗", group: "org", allowed: () => canDo("callbacks:read"), render: () => callbacksPage.render(), badge: true },
   rapports: { title: "Rapports", icon: "▥", group: "org", allowed: () => canDo("calls:read"), render: () => renderReports() },
   reglages: { title: "Réglages", icon: "⚙", group: "org", allowed: () => canDo("org:read"), render: () => renderSettings(), config: true },
   modeles: { title: "Modèles de parcours", icon: "◇", group: "admin", allowed: () => session?.user.role === "super_admin", render: () => templatePages.render() },
@@ -95,12 +98,13 @@ const PAGES = {
   journal: { title: "Journal d’activité", icon: "≡", group: "admin", allowed: () => session?.user.role === "super_admin" || canDo("audit:read"), render: () => adminPages.renderAudit() },
   compte: { title: "Mon compte", icon: "◉", group: "hidden", allowed: () => Boolean(session), render: () => adminPages.renderAccount() },
 };
-const CONFIG_FORMS = ["flow-form", "languages-form", "endpoint-form", "pbx-form", "audio-upload-form", "audio-assign-form", "hours-form", "timeout-form", "holiday-form"];
+const CONFIG_FORMS = ["flow-form", "languages-form", "endpoint-form", "pbx-form", "audio-upload-form", "audio-assign-form", "hours-form", "timeout-form", "survey-form", "holiday-form"];
 
 let session = null;
 let organizationId = null;
 let currentOrganization = null;
 let templates = [];
+let assignees = [];
 let state = createInitialState();
 let activePage = "accueil";
 let lastRenderedPage = null;
@@ -128,6 +132,17 @@ const adminPages = createAdminPages({
   reloadOrganization: () => loadOrganizationState(),
   templates: () => templates,
   showOverlay: (html, focus) => showOverlay(html, focus),
+});
+
+const callbacksPage = createCallbacksPage({
+  state: () => state,
+  user: () => session.user,
+  canDo: (capability) => canDo(capability),
+  organizationId: () => organizationId,
+  assignees: () => assignees,
+  refresh: () => render(),
+  showOverlay: (html, focus) => showOverlay(html, focus),
+  hideOverlay: () => hideOverlay(),
 });
 
 const templatePages = createTemplatePages({
@@ -255,10 +270,12 @@ async function loadOrganizationState() {
   if (!organizationId) {
     state = createInitialState();
     currentOrganization = null;
+    assignees = [];
     return;
   }
   const data = await api.get(`/api/orgs/${organizationId}/state`);
   currentOrganization = data.organization;
+  assignees = data.assignees ?? [];
   state = normalizeState({
     config: data.config,
     endpoints: data.endpoints,
@@ -598,19 +615,10 @@ function renderFlow() {
     </div>`;
 }
 
-function renderCallbacks() {
-  const pending = state.callbacks.filter((item) => item.status === "pending");
-  const completed = state.callbacks.filter((item) => item.status === "completed");
-  return `
-    <section class="page-heading"><div><h1>Demandes de rappel</h1><p class="muted">Les numéros ne sont collectés qu’à la demande de l’appelant et ne figurent pas dans les rapports.</p></div><button class="button button-secondary" data-action="start-simulation">＋ Créer par simulation</button></section>
-    <div class="notice notice-demo"><span class="notice-icon">i</span><div><strong>Numéros protégés</strong><p>Les numéros sont chiffrés sur le serveur et visibles seulement par les comptes de la structure autorisés. Une demande est effacée au bout de 30 jours, ou 7 jours après avoir été traitée.</p></div></div>
-    <section class="panel table-panel"><div class="panel-heading"><div><h2>À traiter <span class="count-chip">${pending.length}</span></h2><p>Visibles par les agents, superviseurs et administrateurs de la structure.</p></div></div>${pending.length ? renderCallbackTable(pending) : emptyState("Aucun rappel en attente", "Utilisez la simulation pour créer une demande de test.")}</section>
-    ${completed.length ? `<section class="panel table-panel completed-panel"><div class="panel-heading"><div><h2>Terminées <span class="count-chip">${completed.length}</span></h2><p>Supprimées automatiquement après 7 jours.</p></div></div>${renderCallbackTable(completed)}</section>` : ""}`;
-}
-
 function renderReports() {
   const metrics = getMetrics(state, new Date(), reportDays);
   const heatmap = getHeatmap(state, new Date(), reportDays);
+  const satisfaction = getSatisfaction(state, new Date(), reportDays);
   const max = Math.max(1, ...metrics.daily.map((day) => day.count));
   const totalOutcomes = Math.max(1, metrics.total);
   const items = [
@@ -631,9 +639,10 @@ function renderReports() {
   };
   return `
     <section class="page-heading"><div><h1>Rapports d’activité</h1><p class="muted">Indicateurs des appels simulés de la structure, sans numéro d’appelant ni enregistrement.</p></div><div class="heading-actions"><label class="period-select">Période<select id="report-period">${[7, 14, 30].map((days) => `<option value="${days}" ${reportDays === days ? "selected" : ""}>${days} derniers jours</option>`).join("")}</select></label><button class="button button-secondary" data-action="export-csv" ${metrics.total ? "" : "disabled"}>↓ Exporter en CSV</button></div></section>
-    <div class="kpi-grid report-kpis">${metricCard("Appels simulés", metrics.total, `Sur les ${reportDays} derniers jours`, "◫")}${metricCard("Aujourd’hui", metrics.today, "Appels simulés", "◷")}${metricCard("Rappels demandés", metrics.outcomes.callback, `Sur ${reportDays} jours`, "↗")}${metricCard("Taux de transfert", `${metrics.transferRate}%`, "Sur la période", "⇢")}</div>
+    <div class="kpi-grid report-kpis">${metricCard("Appels simulés", metrics.total, `Sur les ${reportDays} derniers jours`, "◫")}${metricCard("Satisfaction", satisfaction.average === null ? "—" : `${formatRating(satisfaction.average)}/5`, satisfaction.responses ? `${satisfaction.responses} note${satisfaction.responses > 1 ? "s" : ""}, ${satisfaction.rate} % de réponse` : "Aucune note sur la période", "☆")}${metricCard("Rappels demandés", metrics.outcomes.callback, `Sur ${reportDays} jours`, "↗")}${metricCard("Taux de transfert", `${metrics.transferRate}%`, "Sur la période", "⇢")}</div>
     <div class="reports-grid"><section class="panel"><div class="panel-heading"><div><h2>Volume journalier</h2><p>${reportDays} derniers jours · données agrégées</p></div></div>${metrics.total ? `<div class="chart report-chart ${reportDays > 7 ? "chart-dense" : ""}">${metrics.daily.map((day) => `<div class="chart-column"><span class="chart-value">${day.count || ""}</span><div class="chart-bar-wrap"><div class="chart-bar" data-bar-height="${Math.max(3, (day.count / max) * 100)}"></div></div><span class="chart-label">${escapeHtml(day.label)}</span></div>`).join("")}</div>` : emptyState("Aucun appel simulé", "Les indicateurs apparaîtront après vos premiers tests.")}</section>
       <section class="panel"><div class="panel-heading"><div><h2>Issue des appels</h2><p>Répartition des sessions simulées</p></div></div><div class="outcome-list">${items.map(([label, count, color]) => `<div class="outcome-item"><span class="outcome-dot ${color}"></span><span>${label}</span><strong>${count}</strong><div class="outcome-track"><span class="${color}" data-bar-width="${(count / totalOutcomes) * 100}"></span></div></div>`).join("")}</div></section></div>
+    ${renderSatisfactionPanels(satisfaction, optionLabel)}
     <div class="reports-grid"><section class="panel"><div class="panel-heading"><div><h2>Heures de pointe</h2><p>${heatmap.peak ? `Pic : ${weekdays[heatmap.peak.day]} ${heatmap.peak.hour} h (${heatmap.peak.count} appel${heatmap.peak.count > 1 ? "s" : ""})` : "Jour de la semaine × heure de l’appel"}</p></div><span class="subtle-badge">Dimensionnement des lignes</span></div>${metrics.total ? `<div class="heatmap" role="img" aria-label="Carte des appels simulés par jour de la semaine et par heure"><span></span>${Array.from({ length: 24 }, (_, hour) => `<span class="heat-hour">${hour % 3 === 0 ? hour : ""}</span>`).join("")}${heatmap.levels.map((row, day) => `<span class="heat-day">${weekdays[day]}</span>${row.map((level, hour) => `<span class="heat-cell heat-${level}" title="${weekdays[day]} ${hour} h : ${heatmap.counts[day][hour]} appel(s)"></span>`).join("")}`).join("")}</div>` : emptyState("Aucune donnée", "La carte apparaîtra après vos premières simulations.")}</section>
       <section class="panel"><div class="panel-heading"><div><h2>Choix des appelants</h2><p>Touches choisies sur la période</p></div></div>${optionRows.length ? `<div class="table-scroll"><table><thead><tr><th>Option</th><th>Appels</th></tr></thead><tbody>${optionRows.map(([option, count]) => `<tr><td>${escapeHtml(optionLabel(option))}</td><td>${count}</td></tr>`).join("")}</tbody></table></div>` : emptyState("Aucun choix", "Lancez une simulation pour alimenter ce tableau.")}</section></div>
     <div class="notice notice-neutral"><span class="notice-icon">i</span><div><strong>Ces rapports ne sont pas des statistiques de production</strong><p>Les appels réels, la disponibilité opérateur et les SLA nécessitent une intégration téléphonique et une mesure validée sur site. L’export CSV ne contient aucun numéro d’appelant.</p></div></div>`;
@@ -645,6 +654,7 @@ function renderSettings() {
     <section class="page-heading"><div><h1>Réglages</h1><p class="muted">Horaires, jours fériés, délais, import de configuration et limites de traitement des données.</p></div></section>
     <div class="settings-grid"><section class="panel settings-panel"><div class="panel-heading"><div><h2>Horaires d’ouverture</h2><p>Lundi au vendredi, hors jours fériés</p></div><span class="settings-icon">◷</span></div><form id="hours-form" class="hours-form"><label>Ouverture<input type="time" name="openingTime" required value="${escapeAttr(state.config.openingTime)}"></label><span class="hours-dash">—</span><label>Fermeture<input type="time" name="closingTime" required value="${escapeAttr(state.config.closingTime)}"></label><button class="button button-primary" type="submit">Enregistrer</button></form></section>
       <section class="panel settings-panel"><div class="panel-heading"><div><h2>Délai sans saisie</h2><p>Temps laissé à l’appelant pour taper un choix</p></div><span class="settings-icon">⌛</span></div><form id="timeout-form" class="hours-form"><label>Secondes<input type="number" name="menuTimeoutSeconds" min="${MENU_TIMEOUT_RANGE.min}" max="${MENU_TIMEOUT_RANGE.max}" required value="${state.config.menuTimeoutSeconds}"></label><span class="field-hint">Après deux silences, l’appel est proposé à un agent.</span><button class="button button-primary" type="submit">Enregistrer</button></form></section>
+      <section class="panel settings-panel survey-panel"><div class="panel-heading"><div><h2>Enquête de satisfaction</h2><p>Proposée en fin d’appel, après une information, un transfert ou une demande de rappel</p></div><span class="settings-icon">☆</span></div><form id="survey-form" class="form-stack"><label class="check-row"><input type="checkbox" name="enabled" ${state.config.survey.enabled ? "checked" : ""}><span>Demander une note de 1 à 5 à l’appelant</span></label><label>Question posée<textarea name="question" required minlength="10" maxlength="200" rows="2">${escapeHtml(state.config.survey.question)}</textarea></label><span class="field-hint">L’appelant tape sa note sur le clavier, ou # pour passer. Aucune donnée personnelle n’est associée à la note.</span><button class="button button-primary" type="submit">Enregistrer</button></form></section>
       <section class="panel settings-panel holidays-panel"><div class="panel-heading"><div><h2>Jours fériés <span class="count-chip">${state.config.holidays.length}</span></h2><p>Le service est annoncé fermé ces jours-là. Les fêtes musulmanes de 2027 sont des dates prévisionnelles : confirmez-les selon l’annonce officielle et ajoutez celles des années suivantes. « Rétablir la liste du Mali » charge la liste à jour.</p></div><button class="text-button" data-action="reset-holidays">Rétablir la liste du Mali</button></div>
         ${state.config.holidays.length ? `<ul class="holiday-list">${state.config.holidays.map((holiday) => `<li><span><strong>${escapeHtml(holiday.label)}</strong><small>${escapeHtml(describeHolidayDate(holiday, year))}</small></span><button class="delete-action" data-action="delete-holiday" data-id="${escapeAttr(holiday.id)}" aria-label="Retirer ${escapeAttr(holiday.label)}">×</button></li>`).join("")}</ul>` : emptyState("Aucun jour férié", "Ajoutez les jours de fermeture de l’administration.")}
         <form id="holiday-form" class="holiday-form"><label>Nom<input name="label" maxlength="60" required placeholder="Tabaski"></label><label>Date<input type="date" name="date" required></label><label>Répétition<select name="kind"><option value="date">Cette date uniquement</option><option value="fixed">Chaque année</option></select></label><button class="button button-secondary" type="submit">Ajouter</button></form></section>
@@ -661,11 +671,27 @@ function renderRecentCallbacks() {
   return `<div class="recent-list">${recent.map((item) => `<div class="recent-row"><span class="callback-avatar">↗</span><div class="recent-detail"><strong>${escapeHtml(maskPhone(item.phone))}</strong><small>${escapeHtml(reasonLabel(item.reason))} · ${formatDate(item.createdAt)}</small></div><span class="callback-status ${item.status}">${item.status === "pending" ? "À traiter" : "Terminée"}</span></div>`).join("")}</div>`;
 }
 
-function renderCallbackTable(items) {
-  return `<div class="table-scroll"><table><thead><tr><th>Numéro de rappel</th><th>Motif choisi</th><th>Reçu le</th><th>Statut</th><th><span class="sr-only">Actions</span></th></tr></thead><tbody>${items.map((item) => `<tr><td class="phone-cell">${escapeHtml(item.phone)}</td><td>${escapeHtml(reasonLabel(item.reason))}</td><td>${formatDate(item.createdAt)}</td><td><span class="callback-status ${item.status}">${item.status === "pending" ? "À traiter" : "Terminée"}</span></td><td class="table-actions">${item.status === "pending" ? `<button class="small-action" data-action="complete-callback" data-id="${escapeAttr(item.id)}">Marquer terminée</button>` : ""}<button class="delete-action" data-action="delete-callback" data-id="${escapeAttr(item.id)}" aria-label="Supprimer la demande de rappel">×</button></td></tr>`).join("")}</tbody></table></div>`;
+/** Modèles actifs, groupés par type ; un clic rattache la structure affichée. */
+function formatRating(value) {
+  return value.toLocaleString("fr-FR", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 }
 
-/** Modèles actifs, groupés par type ; un clic rattache la structure affichée. */
+/** Satisfaction des appelants : note moyenne, répartition des notes, qualité par service. */
+function renderSatisfactionPanels(satisfaction, optionLabel) {
+  const enabled = state.config.survey.enabled;
+  const note = enabled ? "" : `<p class="field-hint">L’enquête est désactivée dans les réglages : aucune nouvelle note n’est demandée.</p>`;
+  if (!satisfaction.responses) {
+    return `<section class="panel satisfaction-panel"><div class="panel-heading"><div><h2>Satisfaction des appelants</h2><p>Note de 1 à 5 tapée en fin d’appel</p></div></div>${note}${emptyState("Aucune note sur la période", enabled ? "Terminez un appel simulé et donnez une note pour alimenter cet indicateur." : "Activez l’enquête dans les réglages pour recueillir des notes.")}</section>`;
+  }
+  const top = Math.max(1, ...satisfaction.distribution);
+  const labels = ["Pas satisfait", "Peu satisfait", "Moyen", "Satisfait", "Très satisfait"];
+  const level = (value) => (value >= 4 ? "good" : value >= 3 ? "fair" : "poor");
+  return `<div class="reports-grid"><section class="panel satisfaction-panel"><div class="panel-heading"><div><h2>Satisfaction des appelants</h2><p>${satisfaction.responses} note${satisfaction.responses > 1 ? "s" : ""} sur ${satisfaction.eligible} appel${satisfaction.eligible > 1 ? "s" : ""} pouvant être notés (${satisfaction.rate} % de réponse)</p></div></div>${note}
+      <div class="satisfaction-summary"><div class="satisfaction-score ${level(satisfaction.average)}"><strong>${formatRating(satisfaction.average)}</strong><span>sur 5</span></div><p><strong>${satisfaction.satisfied} %</strong> des appelants qui ont noté sont satisfaits ou très satisfaits (note 4 ou 5).</p></div>
+      <div class="rating-bars">${[5, 4, 3, 2, 1].map((value) => { const count = satisfaction.distribution[value - 1]; return `<div class="rating-bar"><span>${value} · ${labels[value - 1]}</span><div class="outcome-track"><span class="${level(value)}" data-bar-width="${(count / top) * 100}"></span></div><strong>${count}</strong></div>`; }).join("")}</div></section>
+    <section class="panel"><div class="panel-heading"><div><h2>Qualité par service</h2><p>Note moyenne selon le choix fait dans le menu, de la plus basse à la plus haute</p></div></div><div class="table-scroll"><table><thead><tr><th>Option</th><th>Notes</th><th>Moyenne</th></tr></thead><tbody>${satisfaction.byOption.map((row) => `<tr><td>${escapeHtml(optionLabel(row.option))}</td><td>${row.responses}</td><td><span class="rating-pill ${level(row.average)}">${formatRating(row.average)}/5</span></td></tr>`).join("")}</tbody></table></div><p class="field-hint">Avec peu de notes, une moyenne reste fragile : lisez-la avec le nombre de notes.</p></section></div>`;
+}
+
 function renderTemplatePanel() {
   const linked = currentOrganization?.template;
   const groups = groupTemplates(templates.filter((template) => template.active));
@@ -709,6 +735,7 @@ function handleClick(event) {
   if (action === "retry-boot") return void boot();
   if (adminPages.actions.includes(action)) return void adminPages.handleClick(action, button);
   if (templatePages.actions.includes(action)) return void templatePages.handleClick(action, button);
+  if (callbacksPage.actions.includes(action)) return void callbacksPage.handleClick(action, button);
   if (action === "start-simulation") startSimulator();
   if (action === "cancel-endpoint-edit") {
     editingEndpointId = null;
@@ -793,6 +820,7 @@ function handleClick(event) {
   }
   if (action === "sim-voice") toggleSimulatorVoice();
   if (action === "sim-close") closeSimulator(true);
+  if (action === "sim-end") endCall();
   if (action === "sim-back") {
     if (simulator) simulator.direction = "back";
     showSimulatorHome();
@@ -805,16 +833,6 @@ function handleClick(event) {
   if (action === "sim-closed-callback") showCallbackForm(button.dataset.key);
   if (action === "dismiss-about" || action === "cancel-clear") hideOverlay();
   if (action === "confirm-clear") void clearAllData();
-  if (action === "complete-callback") {
-    button.disabled = true;
-    api.patch(`/api/orgs/${organizationId}/callbacks/${id}`, { status: "completed" })
-      .then(() => {
-        updateCallbackStatus(state, id, "completed");
-        render();
-        showToast("Demande marquée comme traitée.");
-      })
-      .catch((error) => { button.disabled = false; showToast(error.message, "error"); });
-  }
   if (action === "delete-callback" && window.confirm("Supprimer définitivement cette demande de rappel ?")) {
     api.delete(`/api/orgs/${organizationId}/callbacks/${id}`)
       .then(() => {
@@ -830,6 +848,11 @@ function handleClick(event) {
 function handleSubmit(event) {
   const form = event.target;
   const data = new FormData(form);
+  if (callbacksPage.forms.includes(form.id)) {
+    event.preventDefault();
+    void callbacksPage.handleSubmit(form, data);
+    return;
+  }
   if (templatePages.forms.includes(form.id)) {
     event.preventDefault();
     void templatePages.handleSubmit(form, data);
@@ -866,6 +889,9 @@ function handleSubmit(event) {
   }
   if (form.id === "timeout-form") {
     attempt("Délai enregistré.", () => updateMenuTimeout(state, data.get("menuTimeoutSeconds")));
+  }
+  if (form.id === "survey-form") {
+    attempt("Enquête de satisfaction enregistrée.", () => updateSurvey(state, { enabled: data.get("enabled") === "on", question: data.get("question") }));
   }
   if (form.id === "holiday-form") {
     attempt("Jour férié ajouté.", () => {
@@ -933,7 +959,7 @@ function handleSubmit(event) {
     api.post(`/api/orgs/${organizationId}/callbacks`, { phone, reason: data.get("reason") })
       .then(({ callback }) => {
         state.callbacks.unshift(callback);
-        recordSimulatorOutcome({ option, outcome: "rappel_demande" });
+        simulator.pendingOutcome = { option, outcome: "rappel_demande" };
         finishSimulation("Votre demande de rappel est enregistrée. Elle apparaît dans « Demandes de rappel » pour les agents de la structure.");
       })
       .catch((error) => {
@@ -950,6 +976,7 @@ function handleChange(event) {
     document.querySelector(".analog-fields")?.classList.toggle("hidden", target.value !== "analog");
   }
   if (target.matches("[data-option-action]")) syncMenuAction(target);
+  if (target.matches("[data-callback-assign]")) return void callbacksPage.handleChange(target);
   if (target.matches("#report-period")) {
     reportDays = Number(target.value);
     render();
@@ -970,7 +997,7 @@ function handleKeydown(event) {
     trapFocus(event, dialog);
     return;
   }
-  if (!simulator || !["menu", "language"].includes(simulator.screen)) return;
+  if (!simulator || !["menu", "language", "survey"].includes(simulator.screen)) return;
   if (/^[\d*#]$/.test(event.key)) {
     event.preventDefault();
     keyFeedback(event.key);
@@ -1152,7 +1179,7 @@ function announce(text, onDone = () => {}) {
 
 function armTimeout() {
   clearTimeout(simulator?.timeoutId);
-  if (!simulator || !["menu", "language"].includes(simulator.screen)) return;
+  if (!simulator || !["menu", "language", "survey"].includes(simulator.screen)) return;
   simulator.timeoutId = setTimeout(handleNoInput, state.config.menuTimeoutSeconds * 1000);
 }
 
@@ -1214,6 +1241,7 @@ function showMenu(level, notice = "") {
 function pressKey(key) {
   if (!simulator) return;
   if (simulator.screen === "language") return chooseLanguage(key);
+  if (simulator.screen === "survey") return rateCall(key);
   if (simulator.screen !== "menu") return;
   clearTimeout(simulator.timeoutId);
   const level = simulator.level;
@@ -1254,7 +1282,7 @@ function showInformation(option, path) {
   simFrame({
     label: `Option ${path} : information`,
     focus: "[data-action=sim-back]",
-    body: `<div class="result-content"><span class="result-icon info-result">i</span><h2 id="sim-title">${escapeHtml(option.label)}</h2><p>${escapeHtml(message)}</p>${simPrompt(assetId, `Annonce de l’option ${path}`)}${missingLanguageNote(assetId)}<div class="sim-callout">Message de démonstration · À faire confirmer par l’organisation.</div><button class="button button-primary" data-action="sim-back">Retour au menu</button></div>`,
+    body: `<div class="result-content"><span class="result-icon info-result">i</span><h2 id="sim-title">${escapeHtml(option.label)}</h2><p>${escapeHtml(message)}</p>${simPrompt(assetId, `Annonce de l’option ${path}`)}${missingLanguageNote(assetId)}<div class="sim-callout">Message de démonstration · À faire confirmer par l’organisation.</div><div class="sim-actions"><button class="button button-primary" data-action="sim-end">${endCallLabel()}</button><button class="button button-secondary" data-action="sim-back">Retour au menu</button></div></div>`,
   });
   announce(message);
 }
@@ -1267,7 +1295,7 @@ function showTransfer(option, path) {
   simFrame({
     label: "Transfert simulé",
     focus: "[data-action=sim-back]",
-    body: `<div class="result-content"><span class="result-icon transfer-result">⇢</span><h2 id="sim-title">${option ? escapeHtml(option.label) : "Option agent"}</h2><p>Dans un déploiement réel, cet appel serait dirigé vers <strong>${escapeHtml(destination)}</strong>.</p>${option ? simPrompt(assetId, `Annonce de l’option ${path}`) : ""}<div class="sim-callout">Aucun poste ou numéro téléphonique n’est configuré. Le transfert n’a pas lieu.</div><button class="button button-primary" data-action="sim-back">Retour au menu</button></div>`,
+    body: `<div class="result-content"><span class="result-icon transfer-result">⇢</span><h2 id="sim-title">${option ? escapeHtml(option.label) : "Option agent"}</h2><p>Dans un déploiement réel, cet appel serait dirigé vers <strong>${escapeHtml(destination)}</strong>.</p>${option ? simPrompt(assetId, `Annonce de l’option ${path}`) : ""}<div class="sim-callout">Aucun poste ou numéro téléphonique n’est configuré. Le transfert n’a pas lieu.</div><div class="sim-actions"><button class="button button-primary" data-action="sim-end">${endCallLabel()}</button><button class="button button-secondary" data-action="sim-back">Retour au menu</button></div></div>`,
   });
   announce(`Veuillez patienter, nous transférons votre appel vers ${destination}.`);
 }
@@ -1312,6 +1340,7 @@ function handleNoInput() {
     simulator.lang = "fr";
     return showMenu(null);
   }
+  if (simulator.screen === "survey") return finishCall(null);
   if (simulator.screen !== "menu") return;
   simulator.noInput += 1;
   if (simulator.noInput >= 2) return showAgentFallback("Aucun choix reçu à deux reprises.");
@@ -1326,7 +1355,7 @@ function showAgentFallback(reason) {
   simFrame({
     label: "Aucun choix reçu",
     focus: "[data-action=sim-back]",
-    body: `<div class="result-content"><span class="result-icon transfer-result">⇢</span><h2 id="sim-title">Besoin d’aide ?</h2><p>${escapeHtml(reason)} Dans un déploiement réel, l’appel serait proposé à un agent.</p><div class="sim-callout">Transfert humain simulé · aucun appel réel n’est effectué.</div><button class="button button-primary" data-action="sim-back">Retour au menu</button></div>`,
+    body: `<div class="result-content"><span class="result-icon transfer-result">⇢</span><h2 id="sim-title">Besoin d’aide ?</h2><p>${escapeHtml(reason)} Dans un déploiement réel, l’appel serait proposé à un agent.</p><div class="sim-callout">Transfert humain simulé · aucun appel réel n’est effectué.</div><div class="sim-actions"><button class="button button-primary" data-action="sim-end">${endCallLabel()}</button><button class="button button-secondary" data-action="sim-back">Retour au menu</button></div></div>`,
   });
   announce("Nous allons vous mettre en relation avec un agent.");
 }
@@ -1335,9 +1364,57 @@ function finishSimulation(message) {
   simulator.screen = "done";
   simFrame({
     label: "Demande enregistrée",
-    body: `<div class="result-content"><span class="result-icon info-result">✓</span><h2 id="sim-title">Merci</h2><p>${escapeHtml(message)}</p><div class="sim-callout">Aucune ligne n’est raccordée : l’usager ne sera pas réellement rappelé par le simulateur.</div><button class="button button-primary" data-action="sim-close">Terminer</button></div>`,
+    body: `<div class="result-content"><span class="result-icon info-result">✓</span><h2 id="sim-title">Merci</h2><p>${escapeHtml(message)}</p><div class="sim-callout">Aucune ligne n’est raccordée : l’usager ne sera pas réellement rappelé par le simulateur.</div><button class="button button-primary" data-action="sim-end">${endCallLabel()}</button></div>`,
   });
   announce("Merci, votre demande de rappel est enregistrée.");
+}
+
+/* ---- Enquête de satisfaction en fin d'appel ---- */
+
+function surveyOffered() {
+  return Boolean(state.config.survey.enabled && simulator?.pendingOutcome && SURVEY_OUTCOMES.includes(simulator.pendingOutcome.outcome) && !simulator.recorded);
+}
+
+function endCallLabel() {
+  return state.config.survey.enabled ? "Terminer l’appel" : "Raccrocher";
+}
+
+/** Fin d'appel demandée par l'appelant : enquête si elle est proposée, sinon raccroché. */
+function endCall() {
+  if (!simulator) return;
+  if (surveyOffered()) showSurvey();
+  else closeSimulator(false);
+}
+
+function showSurvey(notice = "") {
+  simulator.screen = "survey";
+  const question = state.config.survey.question;
+  simFrame({
+    label: "Enquête de satisfaction",
+    result: false,
+    focus: ".rating-key",
+    body: `<div class="sim-body survey-body"><h2 id="sim-title">Votre avis</h2><p class="sim-greeting">« ${escapeHtml(question)} »</p>${notice ? `<p class="sim-prompt error-text">${escapeHtml(notice)}</p>` : ""}<div class="rating-keys" role="group" aria-label="Note de 1 à 5">${[1, 2, 3, 4, 5].map((note) => `<button class="rating-key" data-action="sim-key" data-key="${note}" aria-label="Note ${note} sur 5"><b>${note}</b><small>${["Pas satisfait", "Peu satisfait", "Moyen", "Satisfait", "Très satisfait"][note - 1]}</small></button>`).join("")}</div><button class="text-button back-menu" data-action="sim-key" data-key="#"># Passer sans noter</button><p class="sim-hint">Clavier : touches 1 à 5, ou # pour passer · Délai : ${state.config.menuTimeoutSeconds} s.</p></div>`,
+  });
+  announce(notice ? `${notice} ${question}` : `${question} Pour passer, tapez dièse.`, armTimeout);
+}
+
+function rateCall(key) {
+  clearTimeout(simulator.timeoutId);
+  if (key === "#") return finishCall(null);
+  const note = Number(key);
+  if (!Number.isInteger(note) || note < 1 || note > 5) return showSurvey("Tapez une note entre 1 et 5.");
+  finishCall(note);
+}
+
+function finishCall(note) {
+  if (note) simulator.pendingOutcome.satisfaction = note;
+  recordSimulatorOutcome(simulator.pendingOutcome);
+  simulator.screen = "done";
+  simFrame({
+    label: "Appel terminé",
+    body: `<div class="result-content"><span class="result-icon info-result">${note ? "★" : "✓"}</span><h2 id="sim-title">Merci de votre appel</h2><p>${note ? `Note enregistrée : ${note} sur 5. Elle apparaît dans les rapports, sans aucun lien avec le numéro de l’appelant.` : "Appel terminé sans note."}</p><button class="button button-primary" data-action="sim-close">Raccrocher</button></div>`,
+  });
+  announce(note ? "Merci pour votre note. Au revoir." : "Merci de votre appel. Au revoir.");
 }
 
 function closeSimulator(recordAbandon) {
@@ -1501,7 +1578,4 @@ function maskPhone(phone) {
   return phone.replace(/\d(?=\d{2})/g, "•");
 }
 
-function reasonLabel(reason) {
-  return { information: "Information", "rendez-vous": "Rendez-vous", autre: "Autre demande" }[reason] ?? "Demande";
-}
 

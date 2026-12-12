@@ -7,9 +7,12 @@ import {
   addCallback,
   createInitialState,
   detectAudioSignature,
+  attemptOutcome,
   isValidCallOption,
   normalizeState,
+  recordCall,
   removeAudioAsset,
+  validateAttemptNote,
 } from "../src/domain.js";
 import { ROLES, can, canAssignRole, canManageUser } from "../src/permissions.js";
 import { applyTemplate, validateTemplateInput } from "../src/templates.js";
@@ -248,6 +251,7 @@ export function createApp({ pool, dataKey, setupToken = "", secureCookies = true
       : next(new HttpError(403, "Accès refusé."));
   };
   const loginLimiter = rateLimiter({ max: 20, windowMs: 15 * 60_000 });
+  const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
   /** Modèle actif désigné par `value`, sinon erreur 400. */
   async function activeTemplate(value, executor = pool) {
@@ -298,6 +302,72 @@ export function createApp({ pool, dataKey, setupToken = "", secureCookies = true
     updatedAt: row.updated_at.toISOString(),
     ...(row.structures === undefined ? {} : { structures: row.structures }),
   });
+
+  /* ---- Rappels : lecture, attribution, droits ---- */
+  const CALLBACK_SELECT = `
+    select c.*, u.name as assigned_name,
+      (select count(*) from callback_events e where e.callback_id = c.id and e.kind = 'attempt')::int as attempt_count,
+      (select json_build_object('outcome', e.outcome, 'at', e.created_at) from callback_events e
+        where e.callback_id = c.id and e.kind = 'attempt' order by e.created_at desc, e.id desc limit 1) as last_attempt
+    from callbacks c left join users u on u.id = c.assigned_to`;
+
+  function callbackJson(row) {
+    return {
+      id: row.id,
+      phone: decrypt(row.phone_encrypted, dataKey),
+      reason: row.reason,
+      status: row.status,
+      createdAt: row.created_at.toISOString(),
+      ...(row.completed_at ? { completedAt: row.completed_at.toISOString() } : {}),
+      assignedTo: row.assigned_to ? { id: row.assigned_to, name: row.assigned_name } : null,
+      attempts: row.attempt_count ?? 0,
+      lastAttempt: row.last_attempt ? { outcome: row.last_attempt.outcome, at: new Date(row.last_attempt.at).toISOString() } : null,
+    };
+  }
+
+  async function loadCallback(orgId, id, executor = pool) {
+    const { rows } = await executor.query(`${CALLBACK_SELECT} where c.id = $1 and c.organization_id = $2`, [id, orgId]);
+    return rows[0] ? callbackJson(rows[0]) : null;
+  }
+
+  /** Comptes de la structure à qui l'on peut confier un rappel. */
+  async function assignees(orgId) {
+    const { rows } = await pool.query(
+      `select id, name, role from users where organization_id = $1 and active and role in ('agent', 'org_admin')
+       order by case role when 'agent' then 0 else 1 end, lower(name)`,
+      [orgId],
+    );
+    return rows.map((row) => ({ id: row.id, name: row.name, role: row.role }));
+  }
+
+  /** Un agent ne traite que ses rappels et ceux qui ne sont attribués à personne. */
+  function mayHandleCallback(user, orgId, row) {
+    return can(user, "callbacks:assign", orgId) || !row.assigned_to || row.assigned_to === user.id;
+  }
+
+  async function lockCallback(client, orgId, id) {
+    const { rows } = await client.query("select * from callbacks where id = $1 and organization_id = $2 for update", [id, orgId]);
+    if (!rows[0]) throw new HttpError(404, "Demande de rappel introuvable.");
+    return rows[0];
+  }
+
+  async function setCallbackStatus(client, row, status, userId) {
+    if (row.status === status) return;
+    await client.query(
+      `update callbacks set status = $2,
+         completed_at = case when $2 = 'completed' then now() else null end,
+         completed_by = case when $2 = 'completed' then $3::uuid else null end
+       where id = $1`,
+      [row.id, status, userId],
+    );
+    await client.query("insert into callback_events (callback_id, user_id, kind, status) values ($1, $2, 'status', $3)", [row.id, userId, status]);
+  }
+
+  async function setCallbackAssignee(client, row, assigneeId, userId) {
+    if ((row.assigned_to ?? null) === assigneeId) return;
+    await client.query("update callbacks set assigned_to = $2, assigned_at = case when $2::uuid is null then null else now() end where id = $1", [row.id, assigneeId]);
+    await client.query("insert into callback_events (callback_id, user_id, kind, assignee_id) values ($1, $2, 'assigned', $3)", [row.id, userId, assigneeId]);
+  }
 
   async function loadOrganization(orgId, executor = pool) {
     const { rows } = await executor.query("select * from organizations where id = $1", [orgId]);
@@ -523,25 +593,21 @@ export function createApp({ pool, dataKey, setupToken = "", secureCookies = true
     };
     if (can(req.user, "calls:read", orgId)) {
       const { rows } = await pool.query(
-        "select option, outcome, created_at from calls where organization_id = $1 and created_at > now() - interval '30 days' order by created_at",
+        "select option, outcome, satisfaction, created_at from calls where organization_id = $1 and created_at > now() - interval '30 days' order by created_at",
         [orgId],
       );
-      body.calls = rows.map((row) => ({ option: row.option, outcome: row.outcome, createdAt: row.created_at.toISOString() }));
-    }
-    if (can(req.user, "callbacks:read", orgId)) {
-      const { rows } = await pool.query(
-        "select * from callbacks where organization_id = $1 order by created_at desc limit 500",
-        [orgId],
-      );
-      body.callbacks = rows.map((row) => ({
-        id: row.id,
-        phone: decrypt(row.phone_encrypted, dataKey),
-        reason: row.reason,
-        status: row.status,
+      body.calls = rows.map((row) => ({
+        option: row.option,
+        outcome: row.outcome,
         createdAt: row.created_at.toISOString(),
-        ...(row.completed_at ? { completedAt: row.completed_at.toISOString() } : {}),
+        ...(row.satisfaction ? { satisfaction: row.satisfaction } : {}),
       }));
     }
+    if (can(req.user, "callbacks:read", orgId)) {
+      const { rows } = await pool.query(`${CALLBACK_SELECT} where c.organization_id = $1 order by c.created_at desc limit 500`, [orgId]);
+      body.callbacks = rows.map(callbackJson);
+    }
+    if (can(req.user, "callbacks:assign", orgId)) body.assignees = await assignees(orgId);
     res.json(body);
   });
 
@@ -638,13 +704,14 @@ export function createApp({ pool, dataKey, setupToken = "", secureCookies = true
   });
 
   api.post("/orgs/:orgId/calls", requireAuth, requireReady, requireCap("calls:write"), async (req, res) => {
-    const { option, outcome } = req.body ?? {};
+    const { option, outcome, satisfaction = null } = req.body ?? {};
     if (!isValidCallOption(option) || !CALL_OUTCOMES.includes(outcome)) throw new TypeError("Appel invalide.");
+    recordCall({ calls: [] }, { option, outcome, satisfaction });
     const { rows } = await pool.query(
-      "insert into calls (organization_id, option, outcome) values ($1, $2, $3) returning created_at",
-      [req.params.orgId, option, outcome],
+      "insert into calls (organization_id, option, outcome, satisfaction) values ($1, $2, $3, $4) returning created_at",
+      [req.params.orgId, option, outcome, satisfaction],
     );
-    res.status(201).json({ call: { option, outcome, createdAt: rows[0].created_at.toISOString() } });
+    res.status(201).json({ call: { option, outcome, createdAt: rows[0].created_at.toISOString(), ...(satisfaction ? { satisfaction } : {}) } });
   });
 
   api.post("/orgs/:orgId/callbacks", requireAuth, requireReady, requireCap("callbacks:create"), async (req, res) => {
@@ -655,23 +722,94 @@ export function createApp({ pool, dataKey, setupToken = "", secureCookies = true
     );
     await audit(req, "callback.created", req.params.orgId, { id: rows[0].id });
     res.status(201).json({
-      callback: { id: rows[0].id, phone: validated.phone, reason: validated.reason, status: "pending", createdAt: rows[0].created_at.toISOString() },
+      callback: await loadCallback(req.params.orgId, rows[0].id),
     });
   });
 
-  api.patch("/orgs/:orgId/callbacks/:id", requireAuth, requireReady, requireCap("callbacks:update"), async (req, res) => {
-    const status = req.body?.status;
-    if (!["pending", "completed"].includes(status)) throw new TypeError("Statut de rappel invalide.");
+  api.patch("/orgs/:orgId/callbacks/:id", requireAuth, requireReady, requireAnyCap("callbacks:update", "callbacks:assign"), async (req, res) => {
+    const { orgId, id } = req.params;
+    const body = req.body ?? {};
+    const changeStatus = body.status !== undefined;
+    const changeAssignee = Object.hasOwn(body, "assignedTo");
+    if (!changeStatus && !changeAssignee) throw new TypeError("Rien à modifier.");
+    if (changeStatus && !["pending", "completed"].includes(body.status)) throw new TypeError("Statut de rappel invalide.");
+    const assigneeId = changeAssignee ? body.assignedTo ?? null : undefined;
+    if (changeAssignee && assigneeId !== null && (typeof assigneeId !== "string" || !UUID_PATTERN.test(assigneeId))) {
+      throw new TypeError("Compte d’attribution invalide.");
+    }
+    const manager = can(req.user, "callbacks:assign", orgId);
+    await transaction(pool, async (client) => {
+      const row = await lockCallback(client, orgId, id);
+      if (changeAssignee) {
+        if (!manager) {
+          const takes = assigneeId === req.user.id && (!row.assigned_to || row.assigned_to === req.user.id);
+          const releases = assigneeId === null && row.assigned_to === req.user.id;
+          if (!can(req.user, "callbacks:update", orgId) || !(takes || releases)) {
+            throw new HttpError(403, "Seul un superviseur ou un administrateur peut attribuer ce rappel à un autre compte.");
+          }
+        } else if (assigneeId) {
+          const { rows } = await client.query(
+            "select 1 from users where id = $1 and organization_id = $2 and active and role in ('agent', 'org_admin')",
+            [assigneeId, orgId],
+          );
+          if (!rows[0]) throw new TypeError("Ce compte ne peut pas recevoir de rappels dans cette structure.");
+        }
+        await setCallbackAssignee(client, row, assigneeId, req.user.id);
+      }
+      if (changeStatus) {
+        if (!can(req.user, "callbacks:update", orgId) || !mayHandleCallback(req.user, orgId, row)) {
+          throw new HttpError(403, "Ce rappel est attribué à un autre agent.");
+        }
+        await setCallbackStatus(client, row, body.status, req.user.id);
+      }
+    });
+    if (changeAssignee) await audit(req, "callback.assigned", orgId, { id, assignedTo: assigneeId });
+    if (changeStatus) await audit(req, "callback.status", orgId, { id, status: body.status });
+    res.json({ callback: await loadCallback(orgId, id) });
+  });
+
+  api.post("/orgs/:orgId/callbacks/:id/attempts", requireAuth, requireReady, requireCap("callbacks:update"), async (req, res) => {
+    const { orgId, id } = req.params;
+    const outcome = attemptOutcome(req.body?.outcome);
+    if (!outcome) throw new TypeError("Choisissez le résultat de l’appel.");
+    const note = validateAttemptNote(req.body?.note);
+    await transaction(pool, async (client) => {
+      const row = await lockCallback(client, orgId, id);
+      if (!mayHandleCallback(req.user, orgId, row)) throw new HttpError(403, "Ce rappel est attribué à un autre agent.");
+      if (row.status === "completed") throw new HttpError(409, "Cette demande est déjà terminée. Rouvrez-la pour noter un nouvel appel.");
+      if (!row.assigned_to) await setCallbackAssignee(client, row, req.user.id, req.user.id);
+      await client.query(
+        "insert into callback_events (callback_id, user_id, kind, outcome, note_encrypted) values ($1, $2, 'attempt', $3, $4)",
+        [id, req.user.id, outcome.id, note ? encrypt(note, dataKey) : null],
+      );
+      if (outcome.closes) await setCallbackStatus(client, row, "completed", req.user.id);
+    });
+    await audit(req, "callback.attempt", orgId, { id, outcome: outcome.id });
+    res.status(201).json({ callback: await loadCallback(orgId, id) });
+  });
+
+  api.get("/orgs/:orgId/callbacks/:id/history", requireAuth, requireReady, requireCap("callbacks:read"), async (req, res) => {
+    const { orgId, id } = req.params;
+    const callback = await loadCallback(orgId, id);
+    if (!callback) throw new HttpError(404, "Demande de rappel introuvable.");
     const { rows } = await pool.query(
-      `update callbacks set status = $3,
-         completed_at = case when $3 = 'completed' then now() else null end,
-         completed_by = case when $3 = 'completed' then $4::uuid else null end
-       where id = $1 and organization_id = $2 returning id, status, completed_at`,
-      [req.params.id, req.params.orgId, status, req.user.id],
+      `select e.*, u.name as user_name, a.name as assignee_name from callback_events e
+       left join users u on u.id = e.user_id left join users a on a.id = e.assignee_id
+       where e.callback_id = $1 order by e.created_at, e.id`,
+      [id],
     );
-    if (!rows[0]) throw new HttpError(404, "Demande de rappel introuvable.");
-    await audit(req, "callback.status", req.params.orgId, { id: req.params.id, status });
-    res.json({ callback: { id: rows[0].id, status: rows[0].status, completedAt: rows[0].completed_at?.toISOString() ?? null } });
+    res.json({
+      callback,
+      events: rows.map((row) => ({
+        kind: row.kind,
+        at: row.created_at.toISOString(),
+        by: row.user_name ?? null,
+        ...(row.outcome ? { outcome: row.outcome } : {}),
+        ...(row.status ? { status: row.status } : {}),
+        ...(row.kind === "assigned" ? { assignee: row.assignee_name ?? null } : {}),
+        ...(row.note_encrypted ? { note: decrypt(row.note_encrypted, dataKey) } : {}),
+      })),
+    });
   });
 
   api.delete("/orgs/:orgId/callbacks/:id", requireAuth, requireReady, requireCap("callbacks:delete"), async (req, res) => {

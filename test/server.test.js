@@ -203,6 +203,11 @@ test("serveur : comptes, rôles et données par structure", { skip: !DATABASE_UR
   // Appels et rappels (numéros chiffrés en base)
   assert.equal((await adminA.post(`/api/orgs/${orgA.id}/calls`, { option: "1", outcome: "information" })).status, 201);
   assert.equal((await adminA.post(`/api/orgs/${orgA.id}/calls`, { option: "9", outcome: "information" })).status, 400);
+  // Note de satisfaction (1 à 5) seulement après une réponse du parcours
+  assert.equal((await adminA.post(`/api/orgs/${orgA.id}/calls`, { option: "2", outcome: "transfert_simule", satisfaction: 4 })).status, 201);
+  assert.equal((await adminA.post(`/api/orgs/${orgA.id}/calls`, { option: "1", outcome: "information", satisfaction: 6 })).status, 400);
+  assert.equal((await adminA.post(`/api/orgs/${orgA.id}/calls`, { option: "invalide", outcome: "abandon", satisfaction: 3 })).status, 400);
+  assert.equal((await adminA.get(`/api/orgs/${orgA.id}/state`)).data.calls.find((call) => call.option === "2").satisfaction, 4);
   const callback = await adminA.post(`/api/orgs/${orgA.id}/callbacks`, { phone: "70 12 34 56", reason: "autre" });
   assert.equal(callback.status, 201);
   assert.equal((await adminA.post(`/api/orgs/${orgA.id}/callbacks`, { phone: "000", reason: "autre" })).status, 400);
@@ -231,7 +236,7 @@ test("serveur : comptes, rôles et données par structure", { skip: !DATABASE_UR
   const { c: sup } = await login("sup@kati.ml");
   await sup.post("/api/auth/password", { currentPassword: PASSWORD, newPassword: "Superviseur-Kati-2026" });
   const supState = (await sup.get(`/api/orgs/${orgA.id}/state`)).data;
-  assert.equal(supState.calls.length, 1);
+  assert.equal(supState.calls.length, 2);
   assert.equal(supState.callbacks[0].phone, "70123456");
   assert.equal((await sup.put(`/api/orgs/${orgA.id}/config`, { config: supState.config, endpoints: [] })).status, 403);
   assert.equal((await sup.post(`/api/orgs/${orgA.id}/template`, { templateId: "mairie" })).status, 403);
@@ -252,6 +257,62 @@ test("serveur : comptes, rôles et données par structure", { skip: !DATABASE_UR
   assert.equal((await agent.put(`/api/orgs/${orgA.id}/config`, { config: agentState.config })).status, 403);
   assert.equal((await agent.get(`/api/orgs/${orgB.id}/state`)).status, 403);
   assert.equal((await agent.get("/api/audit")).status, 403);
+
+  // ---- Suivi des rappels : attribution, tentatives, historique ----
+  assert.equal((await adminA.post("/api/users", { email: "agent2@kati.ml", name: "Awa Traoré", role: "agent", organizationId: orgA.id, password: PASSWORD })).status, 201);
+  const { c: agent2 } = await login("agent2@kati.ml");
+  await agent2.post("/api/auth/password", { currentPassword: PASSWORD, newPassword: "Agent-Deux-Kati-2026" });
+  const team = (await adminA.get("/api/users")).data.users;
+  const agentId = team.find((user) => user.email === "agent@kati.ml").id;
+  const agent2Id = team.find((user) => user.email === "agent2@kati.ml").id;
+  const supId = team.find((user) => user.email === "sup@kati.ml").id;
+  assert.equal(agentState.assignees, undefined, "l'agent ne reçoit pas la liste d'attribution");
+  const supTeam = (await sup.get(`/api/orgs/${orgA.id}/state`)).data.assignees;
+  assert.ok(supTeam.some((user) => user.id === agentId) && !supTeam.some((user) => user.id === supId));
+
+  const cb2 = (await adminA.post(`/api/orgs/${orgA.id}/callbacks`, { phone: "76 11 22 33", reason: "rendez-vous" })).data.callback;
+  assert.equal(cb2.assignedTo, null);
+  assert.equal(cb2.attempts, 0);
+  const cbUrl = `/api/orgs/${orgA.id}/callbacks/${cb2.id}`;
+  assert.equal((await sup.patch(cbUrl, { assignedTo: supId })).status, 400, "un superviseur ne reçoit pas de rappels");
+  assert.equal((await sup.patch(cbUrl, { assignedTo: "pas-un-uuid" })).status, 400);
+  const assigned = await sup.patch(cbUrl, { assignedTo: agentId });
+  assert.equal(assigned.status, 200);
+  assert.equal(assigned.data.callback.assignedTo.name, "Agent");
+  assert.equal((await agent2.patch(cbUrl, { assignedTo: agent2Id })).status, 403, "rappel d'un collègue");
+  assert.equal((await agent2.post(`${cbUrl}/attempts`, { outcome: "injoignable" })).status, 403);
+  assert.equal((await agent2.patch(cbUrl, { status: "completed" })).status, 403);
+  assert.equal((await agent.post(`${cbUrl}/attempts`, { outcome: "rappele" })).status, 400);
+  assert.equal((await agent.post(`${cbUrl}/attempts`, { outcome: "injoignable", note: "x".repeat(501) })).status, 400);
+  const first = await agent.post(`${cbUrl}/attempts`, { outcome: "injoignable", note: "Rappeler après 15 h" });
+  assert.equal(first.status, 201);
+  assert.equal(first.data.callback.attempts, 1);
+  assert.equal(first.data.callback.status, "pending");
+  assert.equal(first.data.callback.lastAttempt.outcome, "injoignable");
+  const { rows: rawNotes } = await pool.query("select note_encrypted from callback_events where note_encrypted is not null");
+  assert.match(rawNotes[0].note_encrypted, /^v1\./);
+  assert.doesNotMatch(rawNotes[0].note_encrypted, /15 h/);
+  assert.equal((await agent.patch(cbUrl, { assignedTo: agent2Id })).status, 403, "un agent ne confie pas un rappel à un collègue");
+  assert.equal((await agent.patch(cbUrl, { assignedTo: null })).data.callback.assignedTo, null, "l'agent peut se désister");
+  assert.equal((await agent2.patch(cbUrl, { assignedTo: agent2Id })).data.callback.assignedTo.id, agent2Id, "prise en charge");
+  const done = await agent2.post(`${cbUrl}/attempts`, { outcome: "joint", note: "Rendez-vous fixé mardi" });
+  assert.equal(done.data.callback.status, "completed");
+  assert.equal(done.data.callback.attempts, 2);
+  assert.equal((await agent2.post(`${cbUrl}/attempts`, { outcome: "joint" })).status, 409);
+  const history = await sup.get(`${cbUrl}/history`);
+  assert.equal(history.status, 200);
+  assert.deepEqual(history.data.events.map((event) => event.kind), ["assigned", "attempt", "assigned", "assigned", "attempt", "status"]);
+  assert.equal(history.data.events[1].note, "Rappeler après 15 h");
+  assert.equal(history.data.events[1].by, "Agent");
+  assert.equal(history.data.events[0].assignee, "Agent");
+  assert.equal(history.data.events[5].status, "completed");
+  assert.equal((await agent.get(`/api/orgs/${orgB.id}/callbacks/${cb2.id}/history`)).status, 403);
+  assert.equal((await adminA.get(`/api/orgs/${orgA.id}/callbacks/00000000-0000-0000-0000-000000000000/history`)).status, 404);
+
+  const cb3 = (await adminA.post(`/api/orgs/${orgA.id}/callbacks`, { phone: "66 00 11 22", reason: "information" })).data.callback;
+  const auto = await agent.post(`/api/orgs/${orgA.id}/callbacks/${cb3.id}/attempts`, { outcome: "messagerie" });
+  assert.equal(auto.data.callback.assignedTo.id, agentId, "une tentative sur un rappel libre l'attribue à l'agent");
+  assert.equal((await adminA.patch(`/api/orgs/${orgA.id}/callbacks/${cb3.id}`, { assignedTo: agent2Id })).data.callback.assignedTo.id, agent2Id, "l'administrateur réattribue");
 
   // ---- Verrouillage après 5 échecs ----
   for (let i = 0; i < 5; i += 1) assert.equal((await login("agent@kati.ml", "mauvais")).response.status, 401);

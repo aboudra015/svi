@@ -65,6 +65,10 @@ export const DEFAULT_CONFIG = Object.freeze({
   holidays: [],
   audioPrompts: { fr: {} },
   languageMenuPrompt: null,
+  survey: {
+    enabled: true,
+    question: "Pour évaluer ce service, tapez une note de 1, pas satisfait, à 5, très satisfait.",
+  },
   services: [
     { key: "1", label: "Horaires et informations", destination: "Accueil général", action: "information", message: "", children: [] },
     { key: "2", label: "Services administratifs", destination: "Accueil général", action: "transfert", message: "", children: [] },
@@ -135,6 +139,7 @@ export function normalizeState(value) {
         audioAssets.some((asset) => asset.id === config.languageMenuPrompt)
         ? config.languageMenuPrompt
         : null,
+      survey: normalizeSurvey(config.survey),
       services: normalizeServices(config.services),
     },
     endpoints: Array.isArray(value.endpoints)
@@ -155,7 +160,7 @@ export function normalizeState(value) {
     audioAssets,
     calls: Array.isArray(value.calls)
       ? value.calls.filter(isValidCall).filter((call) => isWithinDays(call.createdAt, CALL_RETENTION_DAYS))
-        .map(({ option, outcome, createdAt }) => ({ option, outcome, createdAt }))
+        .map(({ option, outcome, createdAt, satisfaction }) => ({ option, outcome, createdAt, ...(isValidRating(satisfaction) ? { satisfaction } : {}) }))
       : [],
     callbacks: Array.isArray(value.callbacks)
       ? value.callbacks.filter(isValidCallback).filter(isCallbackRetained)
@@ -331,6 +336,84 @@ export function updateOpeningHours(state, openingTime, closingTime) {
   }
   state.config.openingTime = openingTime;
   state.config.closingTime = closingTime;
+}
+
+/* ------------------------------------------------------------------ */
+/* Enquête de satisfaction                                             */
+/* ------------------------------------------------------------------ */
+
+/** Issues d'appel après lesquelles la note est proposée. */
+export const SURVEY_OUTCOMES = Object.freeze(["information", "transfert_simule", "rappel_demande"]);
+
+export function isValidRating(value) {
+  return Number.isInteger(value) && value >= 1 && value <= 5;
+}
+
+function normalizeSurvey(survey) {
+  return {
+    enabled: survey?.enabled !== false,
+    question: cleanText(survey?.question, DEFAULT_CONFIG.survey.question, 200),
+  };
+}
+
+export function updateSurvey(state, { enabled, question }) {
+  const text = typeof question === "string" ? question.replace(/\s+/g, " ").trim() : "";
+  if (text.length < 10) throw new TypeError("Rédigez la question de l’enquête (10 caractères au moins).");
+  if (text.length > 200) throw new TypeError("La question de l’enquête ne doit pas dépasser 200 caractères.");
+  state.config.survey = { enabled: Boolean(enabled), question: text };
+}
+
+/**
+ * Indicateurs de satisfaction sur la période : note moyenne, taux de réponse (sur les appels
+ * qui ont reçu une réponse du parcours), répartition des notes et moyenne par option.
+ */
+export function getSatisfaction(state, now = new Date(), days = 7) {
+  const eligible = callsInPeriod(state, now, days).filter((call) => SURVEY_OUTCOMES.includes(call.outcome));
+  const rated = eligible.filter((call) => isValidRating(call.satisfaction));
+  const distribution = [1, 2, 3, 4, 5].map((note) => rated.filter((call) => call.satisfaction === note).length);
+  const average = (calls) => (calls.length ? Math.round((calls.reduce((sum, call) => sum + call.satisfaction, 0) / calls.length) * 10) / 10 : null);
+  const options = new Map();
+  for (const call of rated) {
+    if (!options.has(call.option)) options.set(call.option, []);
+    options.get(call.option).push(call);
+  }
+  return {
+    eligible: eligible.length,
+    responses: rated.length,
+    rate: eligible.length ? Math.round((rated.length / eligible.length) * 100) : 0,
+    average: average(rated),
+    satisfied: rated.length ? Math.round((rated.filter((call) => call.satisfaction >= 4).length / rated.length) * 100) : 0,
+    distribution,
+    byOption: [...options.entries()]
+      .map(([option, calls]) => ({ option, responses: calls.length, average: average(calls) }))
+      .sort((a, b) => a.average - b.average || b.responses - a.responses),
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Suivi des rappels                                                   */
+/* ------------------------------------------------------------------ */
+
+/** Issues d'une tentative de rappel ; `closes` termine la demande. */
+export const CALLBACK_ATTEMPT_OUTCOMES = Object.freeze([
+  { id: "joint", label: "Joint, demande traitée", closes: true },
+  { id: "joint_suite", label: "Joint, suite à donner", closes: false },
+  { id: "injoignable", label: "Ne répond pas", closes: false },
+  { id: "messagerie", label: "Messagerie, message laissé", closes: false },
+  { id: "occupe", label: "Ligne occupée", closes: false },
+  { id: "faux_numero", label: "Numéro erroné", closes: true },
+]);
+
+export function attemptOutcome(id) {
+  return CALLBACK_ATTEMPT_OUTCOMES.find((outcome) => outcome.id === id) ?? null;
+}
+
+export function validateAttemptNote(note) {
+  if (note === undefined || note === null) return "";
+  if (typeof note !== "string") throw new TypeError("Note invalide.");
+  const text = note.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, "").trim();
+  if (text.length > 500) throw new TypeError("La note ne doit pas dépasser 500 caractères.");
+  return text;
 }
 
 export function updateMenuTimeout(state, seconds) {
@@ -632,6 +715,7 @@ export function buildConfigurationExport(state, exportedAt = new Date().toISOStr
       greetingText: state.config.greeting,
       menuTimeoutSeconds: state.config.menuTimeoutSeconds,
     },
+    survey: { ...state.config.survey },
     menu: state.config.services.map((service) => structuredClone(service)),
     languages: [...state.config.languages],
     holidays: state.config.holidays.map(({ kind, date, label }) => ({ kind, date, label })),
@@ -699,6 +783,7 @@ export function importConfiguration(state, data) {
       openingTime: voice.openingTime,
       closingTime: voice.closingTime,
       menuTimeoutSeconds: voice.menuTimeoutSeconds,
+      survey: data.survey,
       pbxHost: data.sipProfile?.server,
       sipPort: data.sipProfile?.port,
       sipTransport: data.sipProfile?.transport,
@@ -775,10 +860,13 @@ export function isValidCallOption(option) {
   return typeof option === "string" && (OPTION_PATTERN.test(option) || ["0", "invalide", "aucune"].includes(option));
 }
 
-export function recordCall(state, { option, outcome, createdAt = new Date().toISOString() }) {
+export function recordCall(state, { option, outcome, createdAt = new Date().toISOString(), satisfaction }) {
   if (!isValidCallOption(option)) throw new TypeError("Option de menu invalide.");
   if (!CALL_OUTCOMES.includes(outcome)) throw new TypeError("Résultat d’appel invalide.");
-  state.calls.push({ option, outcome, createdAt });
+  if (satisfaction !== undefined && satisfaction !== null && (!isValidRating(satisfaction) || !SURVEY_OUTCOMES.includes(outcome))) {
+    throw new TypeError("Note de satisfaction invalide.");
+  }
+  state.calls.push({ option, outcome, createdAt, ...(isValidRating(satisfaction) ? { satisfaction } : {}) });
   state.calls = state.calls.filter((call) => isWithinDays(call.createdAt, CALL_RETENTION_DAYS));
 }
 
@@ -912,7 +1000,7 @@ const OUTCOME_LABELS = {
  */
 export function buildCallsCsv(state, now = new Date(), days = 30) {
   const weekdays = ["dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi"];
-  const rows = [["date", "heure", "jour", "option", "resultat"]];
+  const rows = [["date", "heure", "jour", "option", "resultat", "satisfaction"]];
   const calls = callsInPeriod(state, now, days).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   for (const call of calls) {
     const date = new Date(call.createdAt);
@@ -922,6 +1010,7 @@ export function buildCallsCsv(state, now = new Date(), days = 30) {
       weekdays[date.getDay()],
       call.option,
       OUTCOME_LABELS[call.outcome] ?? call.outcome,
+      isValidRating(call.satisfaction) ? call.satisfaction : "",
     ]);
   }
   return `﻿${rows.map((row) => row.map(csvCell).join(";")).join("\r\n")}\r\n`;
